@@ -29,6 +29,7 @@ interface ConflictResolverDialogProps {
   open: boolean;
   context: ConflictContextPayload | null;
   submitting: boolean;
+  errorMessage?: string | null;
   onCancel: () => void;
   onResolveSubmit: (
     context: ConflictContextPayload,
@@ -40,6 +41,7 @@ export function ConflictResolverDialog({
   open,
   context,
   submitting,
+  errorMessage,
   onCancel,
   onResolveSubmit,
 }: ConflictResolverDialogProps) {
@@ -226,6 +228,12 @@ export function ConflictResolverDialog({
             </ScrollArea>
           )}
         </div>
+
+        {errorMessage && (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {errorMessage}
+          </div>
+        )}
 
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
           <Button type="button" variant="outline" size="sm" onClick={onCancel}>

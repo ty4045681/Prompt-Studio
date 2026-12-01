@@ -115,4 +115,26 @@ describe("SyncOutbox", () => {
     expect(invalidated).toEqual(["SESSION_EVICTED"]);
     expect(outboxEvicted.getStatus().frozen).toBe(true);
   });
+
+  it("cancels pending debounceTimer and stale payload when resetRevision is called", async () => {
+    const sent: Array<{ revision: number; text: string }> = [];
+    const outbox = new SyncOutbox<DummyPayload>({
+      initialRevision: 1,
+      debounceMs: 600,
+      sender: async ({ expectedRevision, payload }) => {
+        sent.push({ revision: expectedRevision, text: payload.text });
+        return { ok: true, revision: expectedRevision + 1 };
+      },
+    });
+
+    outbox.scheduleDebounced({ text: "stale-edit-before-discard" });
+    expect(outbox.getStatus().hasPending).toBe(true);
+
+    outbox.resetRevision(4);
+    expect(outbox.getStatus().revision).toBe(4);
+    expect(outbox.getStatus().hasPending).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(sent).toHaveLength(0);
+  });
 });

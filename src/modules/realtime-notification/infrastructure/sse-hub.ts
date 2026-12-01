@@ -137,14 +137,8 @@ export class SseHub {
 
         params.signal?.addEventListener("abort", cleanup, { once: true });
 
-        const latestId = this.notificationService.getLatestDomainEventId();
-        this.sendToConnection(activeConn, {
-          id: String(latestId),
-          event: "connected",
-          data: { connectedAt: new Date().toISOString() },
-        });
-
-        // Replay missed domain events if client supplied Last-Event-ID
+        // Replay missed domain events BEFORE emitting connected event id so clients
+        // never advance Last-Event-ID past unreplayed events.
         const parsedLastId = params.lastEventId ? Number(params.lastEventId) : NaN;
         if (Number.isFinite(parsedLastId) && parsedLastId >= 0) {
           const missed = this.notificationService.listDomainEventsSince(parsedLastId);
@@ -167,6 +161,13 @@ export class SseHub {
             }
           }
         }
+
+        const latestId = this.notificationService.getLatestDomainEventId();
+        this.sendToConnection(activeConn, {
+          id: String(latestId),
+          event: "connected",
+          data: { connectedAt: new Date().toISOString() },
+        });
       },
       cancel: () => {
         cleanup();

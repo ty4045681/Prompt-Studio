@@ -72,6 +72,11 @@ export class SyncOutbox<T> {
   }
 
   resetRevision(nextRevision: number): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.pendingPayload = null;
     this.revision = nextRevision;
     this.frozen = false;
     this.lastError = null;

@@ -171,6 +171,7 @@ export function StudioWorkspace() {
   const [conflictContext, setConflictContext] =
     React.useState<ConflictContextPayload | null>(null);
   const [resolvingConflict, setResolvingConflict] = React.useState(false);
+  const [conflictError, setConflictError] = React.useState<string | null>(null);
 
   // Stage 1 state
   const [stage1Inputs, setStage1Inputs] =
@@ -207,6 +208,11 @@ export function StudioWorkspace() {
   const [stage2Locked, setStage2Locked] = React.useState(false);
   const [stage2LockedInputs, setStage2LockedInputs] =
     React.useState<Stage2Inputs | null>(null);
+  const [branchStage2Templates, setBranchStage2Templates] = React.useState({
+    systemPrompt: DEFAULT_STAGE2_PROMPT.systemPrompt,
+    userPrompt: DEFAULT_STAGE2_PROMPT.userPrompt,
+    outputSchema: DEFAULT_STAGE2_PROMPT.outputSchema,
+  });
   const [syncFence, setSyncFence] = React.useState(true);
   const [syncSnapshot, setSyncSnapshot] = React.useState(true);
   const [skillMatchStatus, setSkillMatchStatus] = React.useState<
@@ -250,8 +256,80 @@ export function StudioWorkspace() {
   overridesRef.current = overrides;
   const authUserRef = React.useRef(authUser);
   authUserRef.current = authUser;
+  const notificationsRef = React.useRef(notifications);
+  notificationsRef.current = notifications;
   const latestPayloadRef = React.useRef<OutboxSyncPayload | null>(null);
   const outboxRef = React.useRef<SyncOutbox<OutboxSyncPayload> | null>(null);
+
+  const resetClientWorkspaceState = React.useCallback(() => {
+    setActiveBranch("main");
+    setIsMainBranch(true);
+    setHeadCommitId("");
+    setIsDirtyBranch(false);
+    setBehindCount(0);
+    setAheadCount(0);
+    setDiffFromHead(EMPTY_DIFF);
+    setBranches([]);
+    setMergeRequests([]);
+    setSkillsMap({});
+    setSkills([]);
+    setProviders([]);
+    setOverrides({});
+    setRemoteModels({});
+    setLegacyLocalOverrides({});
+    setNotifications([]);
+    setUnreadCount(0);
+    setLastSeenSeq(0);
+    setPendingPopupUpdates([]);
+    setLiveMainBanner(null);
+    setSkillsSheetOpen(false);
+    setSkillFocusName(null);
+    setProvidersSheetOpen(false);
+    setGitSheetOpen(false);
+    setGovernanceSheetOpen(false);
+    setConflictContext(null);
+    setConflictError(null);
+    setStage1Inputs(DEFAULT_STAGE1_INPUTS);
+    setStage1Target(null);
+    setStage1Temp(DEFAULT_TEMPERATURE);
+    setStage1Result(null);
+    setStage1Error(null);
+    setStage2Locked(false);
+    setStage2LockedInputs(null);
+    setBranchStage2Templates({
+      systemPrompt: DEFAULT_STAGE2_PROMPT.systemPrompt,
+      userPrompt: DEFAULT_STAGE2_PROMPT.userPrompt,
+      outputSchema: DEFAULT_STAGE2_PROMPT.outputSchema,
+    });
+    setSyncFence(true);
+    setSyncSnapshot(true);
+    setSkillMatchStatus("missing");
+    setStage2ParallelMode(false);
+    setStage2SingleTarget(null);
+    setStage2MultiTargets([]);
+    setStage2Temp(DEFAULT_TEMPERATURE);
+    setStage2Runs([]);
+    setStage2LastPrompt(null);
+    setJustSavedGroup(false);
+    setStage2Inputs({
+      stage1Result: {
+        thinking_process: "",
+        recommended_scene: "",
+        recommended_domain: "",
+      },
+      systemPrompt: DEFAULT_STAGE2_PROMPT.systemPrompt,
+      userPrompt: DEFAULT_STAGE2_PROMPT.userPrompt,
+      skillName: null,
+      skillContent: "",
+      fenceData: DEFAULT_STAGE1_INPUTS.fenceData,
+      dataSnapshot: DEFAULT_STAGE1_INPUTS.dataSnapshot,
+      outputSchema: DEFAULT_STAGE2_PROMPT.outputSchema,
+    });
+    setGroups([]);
+    setSelectedGroupId(null);
+    setComparisonScope("mine");
+    setComparisonViewMode("table");
+  }, []);
 
   const handleAuthInvalidated = React.useCallback(
     (
@@ -270,6 +348,7 @@ export function StudioWorkspace() {
           evictedByDevice: detail?.evictedByDevice as string | undefined,
         });
       } else {
+        resetClientWorkspaceState();
         setAuthUser(null);
         setLoginNotice(
           errorCode === "SESSION_EXPIRED"
@@ -278,7 +357,7 @@ export function StudioWorkspace() {
         );
       }
     },
-    [],
+    [resetClientWorkspaceState],
   );
 
   const ensureOutbox = React.useCallback(
@@ -483,6 +562,11 @@ export function StudioWorkspace() {
 
         setStage2Locked(rt.stage2Locked);
         setStage2LockedInputs(rt.stage2LockedInputs);
+        setBranchStage2Templates({
+          systemPrompt: snap.stage2SystemPrompt,
+          userPrompt: snap.stage2UserPrompt,
+          outputSchema: snap.stage2OutputSchema,
+        });
         setSyncFence(rt.syncFence);
         setSyncSnapshot(rt.syncSnapshot);
         setSkillMatchStatus(rt.skillMatchStatus);
@@ -618,9 +702,9 @@ export function StudioWorkspace() {
       stage1KnowledgeBase: stage1Inputs.knowledgeBase,
       stage1CandidateDomains: stage1Inputs.candidateDomains,
       stage1OutputSchema: stage1Inputs.outputSchema,
-      stage2SystemPrompt: stage2Inputs.systemPrompt,
-      stage2UserPrompt: stage2Inputs.userPrompt,
-      stage2OutputSchema: stage2Inputs.outputSchema,
+      stage2SystemPrompt: branchStage2Templates.systemPrompt,
+      stage2UserPrompt: branchStage2Templates.userPrompt,
+      stage2OutputSchema: branchStage2Templates.outputSchema,
       skills: skillsMap,
     };
 
@@ -649,6 +733,7 @@ export function StudioWorkspace() {
     };
   }, [
     activeBranch,
+    branchStage2Templates,
     comparisonScope,
     comparisonViewMode,
     fontSize,
@@ -739,6 +824,7 @@ export function StudioWorkspace() {
     es.addEventListener("session_expired", () => {
       outboxRef.current?.freeze();
       es.close();
+      resetClientWorkspaceState();
       setAuthUser(null);
       setLoginNotice("超过 1 小时无操作，系统已自动登出，请重新登录。");
     });
@@ -754,6 +840,9 @@ export function StudioWorkspace() {
           summary: string;
         };
         if (payload.actorUserId === authUser.id) return;
+        const alreadyKnown = notificationsRef.current.some(
+          (n) => n.seq === payload.seq,
+        );
         const item: MainUpdateItem = {
           seq: payload.seq,
           commitId: payload.commitId,
@@ -765,7 +854,9 @@ export function StudioWorkspace() {
         };
         setLiveMainBanner(item);
         setNotifications((prev) => [item, ...prev.filter((n) => n.seq !== item.seq)]);
-        setUnreadCount((c) => c + 1);
+        if (!alreadyKnown) {
+          setUnreadCount((c) => c + 1);
+        }
         void fetch("/api/notifications/ack-live", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -956,10 +1047,20 @@ export function StudioWorkspace() {
     stage2Locked,
   ]);
 
+  const skillMatchStatusRef = React.useRef(skillMatchStatus);
+  skillMatchStatusRef.current = skillMatchStatus;
+
   const matchSkillForDomain = React.useCallback(
-    async (domain: string) => {
+    async (domain: string, opts?: { preserveManualChoice?: boolean }) => {
       const trimmed = domain.trim();
       if (!trimmed) {
+        if (
+          opts?.preserveManualChoice &&
+          (skillMatchStatusRef.current === "fallback" ||
+            skillMatchStatusRef.current === "bare")
+        ) {
+          return;
+        }
         setSkillMatchStatus("missing");
         setStage2Inputs((prev) => ({ ...prev, skillName: null, skillContent: "" }));
         return;
@@ -976,6 +1077,12 @@ export function StudioWorkspace() {
             skillName: data.skill.fileName,
             skillContent: data.skill.content,
           }));
+        } else if (
+          opts?.preserveManualChoice &&
+          (skillMatchStatusRef.current === "fallback" ||
+            skillMatchStatusRef.current === "bare")
+        ) {
+          return;
         } else {
           setSkillMatchStatus("missing");
           setStage2Inputs((prev) => ({
@@ -985,17 +1092,18 @@ export function StudioWorkspace() {
           }));
         }
       } catch {
-        setSkillMatchStatus("missing");
+        if (!opts?.preserveManualChoice) {
+          setSkillMatchStatus("missing");
+        }
       }
     },
     [activeBranch],
   );
 
-  const stage2Domain = stage2Inputs.stage1Result.recommended_domain;
-  React.useEffect(() => {
-    if (!authUser || !stage2Domain.trim() || stage2Locked) return;
-    void matchSkillForDomain(stage2Domain);
-  }, [authUser, stage2Domain, stage2Locked, matchSkillForDomain]);
+  const flushOutboxBeforeMutation = React.useCallback(async () => {
+    if (!authUserRef.current || evictionState.open) return;
+    await outboxRef.current?.flushNow(buildCurrentSyncPayload());
+  }, [buildCurrentSyncPayload, evictionState.open]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -1003,6 +1111,7 @@ export function StudioWorkspace() {
       await outboxRef.current?.flushBeforeLogout(LOGOUT_FLUSH_TIMEOUT_MS);
       outboxRef.current?.freeze();
       await fetch("/api/auth/logout", { method: "POST" });
+      resetClientWorkspaceState();
       setAuthUser(null);
       setEvictionState({ open: false, username: "" });
       setLoginNotice(null);
@@ -1015,6 +1124,7 @@ export function StudioWorkspace() {
     outboxRef.current?.freeze();
     await fetch("/api/auth/logout", { method: "POST" });
     setEvictionState({ open: false, username: "" });
+    resetClientWorkspaceState();
     setAuthUser(null);
   };
 
@@ -1050,6 +1160,7 @@ export function StudioWorkspace() {
   };
 
   const handleCreateBranchFromMain = async () => {
+    await flushOutboxBeforeMutation();
     const base = `feat/${(authUser?.displayName ?? "dev").toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
     const res = await fetch("/api/vcs/branches", {
       method: "POST",
@@ -1066,7 +1177,7 @@ export function StudioWorkspace() {
 
   const handleSaveProviderConfigs = async (
     payload: Partial<Record<ProviderId, ProviderSecretUpdateInput>>,
-    nextOverrides: ProviderUserOverridesMap,
+    _nextOverrides: ProviderUserOverridesMap,
   ): Promise<{ ok: boolean; message?: string }> => {
     const res = await fetch("/api/providers", {
       method: "PUT",
@@ -1078,7 +1189,7 @@ export function StudioWorkspace() {
       return { ok: false, message: data.message ?? "保存失败" };
     }
     setProviders(data.providers);
-    setOverrides(nextOverrides);
+    setOverrides(overridesFromServerProviders(data.providers));
     return { ok: true };
   };
 
@@ -1117,6 +1228,11 @@ export function StudioWorkspace() {
     setStage1Error(null);
     setStage2Locked(false);
     setStage2LockedInputs(null);
+    setBranchStage2Templates({
+      systemPrompt: data.preset.stage2.systemPrompt,
+      userPrompt: data.preset.stage2.userPrompt,
+      outputSchema: data.preset.stage2.outputSchema,
+    });
     setSyncFence(true);
     setSyncSnapshot(true);
     setStage2Runs([]);
@@ -1192,6 +1308,7 @@ export function StudioWorkspace() {
           ...(syncFence ? { fenceData: stage1Inputs.fenceData } : {}),
           ...(syncSnapshot ? { dataSnapshot: stage1Inputs.dataSnapshot } : {}),
         }));
+        void matchSkillForDomain(data.result.recommended_domain);
       }
     } catch (err) {
       setStage1Error({
@@ -1323,6 +1440,7 @@ export function StudioWorkspace() {
   };
 
   const handleQuickUploadSkill = async (file: File) => {
+    await flushOutboxBeforeMutation();
     const formData = new FormData();
     formData.set("overwrite", "true");
     formData.set("branchName", activeBranch);
@@ -1334,8 +1452,10 @@ export function StudioWorkspace() {
       if (data.branchView?.snapshot?.skills) {
         setSkillsMap(data.branchView.snapshot.skills);
       }
-      if (stage2Inputs.stage1Result.recommended_domain) {
-        await matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain);
+      if (!stage2Locked && stage2Inputs.stage1Result.recommended_domain) {
+        await matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain, {
+          preserveManualChoice: true,
+        });
       }
     }
   };
@@ -1368,7 +1488,9 @@ export function StudioWorkspace() {
     setSkills(nextSkills);
     await loadBootstrap();
     if (!stage2Locked && stage2Inputs.stage1Result.recommended_domain) {
-      void matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain);
+      void matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain, {
+        preserveManualChoice: true,
+      });
     }
   };
 
@@ -1403,6 +1525,7 @@ export function StudioWorkspace() {
     resolutions: Record<string, ConflictResolutionChoice>,
   ) => {
     setResolvingConflict(true);
+    setConflictError(null);
     try {
       const endpoint =
         ctx.mode === "sync-main"
@@ -1419,8 +1542,13 @@ export function StudioWorkspace() {
       const data = await res.json();
       if (data.ok) {
         setConflictContext(null);
+        setConflictError(null);
         await loadBootstrap();
+      } else {
+        setConflictError(data.message ?? "冲突解决失败，请重试");
       }
+    } catch (err) {
+      setConflictError(err instanceof Error ? err.message : "网络请求失败");
     } finally {
       setResolvingConflict(false);
     }
@@ -1479,6 +1607,7 @@ export function StudioWorkspace() {
       <LoginScreen
         noticeMessage={loginNotice}
         onLoginSuccess={(payload) => {
+          setBooting(true);
           setLoginNotice(null);
           setAuthUser(payload.user);
           if (payload.pendingMainUpdates.length > 0) {
@@ -1525,6 +1654,7 @@ export function StudioWorkspace() {
         }}
         onOpenProviders={() => setProvidersSheetOpen(true)}
         onOpenGitSheet={() => {
+          void flushOutboxBeforeMutation();
           setGitFocusCommitId(null);
           setGitSheetTab("branches");
           setGitSheetOpen(true);
@@ -1532,10 +1662,12 @@ export function StudioWorkspace() {
         onOpenGovernanceSheet={() => setGovernanceSheetOpen(true)}
         onMarkAllNotificationsSeen={() => void handleMarkAllNotificationsSeen()}
         onSyncFromNotification={() => {
+          void flushOutboxBeforeMutation();
           setGitSheetTab("branches");
           setGitSheetOpen(true);
         }}
         onInspectCommit={(commitId) => {
+          void flushOutboxBeforeMutation();
           setGitFocusCommitId(commitId);
           setGitSheetTab("history");
           setGitSheetOpen(true);
@@ -1627,8 +1759,21 @@ export function StudioWorkspace() {
           hasStage1Result={hasStage1Result}
           inputs={stage2Inputs}
           onChangeInputs={(next) => {
+            const domainChanged =
+              next.stage1Result.recommended_domain !==
+              stage2Inputs.stage1Result.recommended_domain;
             setJustSavedGroup(false);
             setStage2Inputs(next);
+            if (!stage2Locked) {
+              setBranchStage2Templates({
+                systemPrompt: next.systemPrompt,
+                userPrompt: next.userPrompt,
+                outputSchema: next.outputSchema,
+              });
+              if (domainChanged) {
+                void matchSkillForDomain(next.stage1Result.recommended_domain);
+              }
+            }
           }}
           readOnlyAssets={isMainBranch}
           locked={stage2Locked}
@@ -1692,7 +1837,12 @@ export function StudioWorkspace() {
 
       <SkillLibrarySheet
         open={skillsSheetOpen}
-        onOpenChange={setSkillsSheetOpen}
+        onOpenChange={(nextOpen) => {
+          if (nextOpen) {
+            void flushOutboxBeforeMutation();
+          }
+          setSkillsSheetOpen(nextOpen);
+        }}
         skills={skills}
         onSkillsChanged={(next) => void handleSkillsChanged(next)}
         initialSelectName={skillFocusName}
@@ -1738,7 +1888,9 @@ export function StudioWorkspace() {
         onRefreshWorkspace={async () => {
           await loadBootstrap();
         }}
+        onBeforeVcsMutation={flushOutboxBeforeMutation}
         onOpenConflictResolver={(ctx) => {
+          setConflictError(null);
           setConflictContext(ctx);
         }}
       />
@@ -1757,7 +1909,11 @@ export function StudioWorkspace() {
         open={Boolean(conflictContext)}
         context={conflictContext}
         submitting={resolvingConflict}
-        onCancel={() => setConflictContext(null)}
+        errorMessage={conflictError}
+        onCancel={() => {
+          setConflictError(null);
+          setConflictContext(null);
+        }}
         onResolveSubmit={handleResolveConflict}
       />
 

@@ -57,6 +57,7 @@ interface GitCollabSheetProps {
   comparisonGroups: ComparisonGroup[];
   onSwitchBranch: (branchName: string) => Promise<void>;
   onRefreshWorkspace: () => Promise<void>;
+  onBeforeVcsMutation?: () => Promise<void>;
   onOpenConflictResolver: (ctx: ConflictContextPayload) => void;
 }
 
@@ -108,6 +109,7 @@ export function GitCollabSheet({
   comparisonGroups,
   onSwitchBranch,
   onRefreshWorkspace,
+  onBeforeVcsMutation,
   onOpenConflictResolver,
 }: GitCollabSheetProps) {
   const [tab, setTab] = React.useState<GitSheetTab>(initialTab);
@@ -121,6 +123,8 @@ export function GitCollabSheet({
   const [compareFromId, setCompareFromId] = React.useState<string>("");
   const [compareToId, setCompareToId] = React.useState<string>("");
   const [customDiff, setCustomDiff] = React.useState<SnapshotDiff | null>(null);
+  const [mrPreviewBranch, setMrPreviewBranch] = React.useState<string | null>(null);
+  const [mrPreviewDiff, setMrPreviewDiff] = React.useState<SnapshotDiff | null>(null);
   const [dirtyActionPrompt, setDirtyActionPrompt] = React.useState<{
     action: "sync-main" | "create-mr" | "direct-merge";
     branchName: string;
@@ -187,6 +191,7 @@ export function GitCollabSheet({
     setBusy(true);
     setStatusMsg(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch("/api/vcs/branches", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -213,6 +218,7 @@ export function GitCollabSheet({
     setBusy(true);
     setStatusMsg(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch(
         `/api/vcs/branches?name=${encodeURIComponent(branchName)}`,
         { method: "DELETE" },
@@ -235,6 +241,7 @@ export function GitCollabSheet({
     setStatusMsg(null);
     setBranchConflictPrompt(false);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch("/api/vcs/branch-commit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -264,6 +271,7 @@ export function GitCollabSheet({
     setBusy(true);
     setStatusMsg(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch("/api/vcs/branch-sync-head", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -297,6 +305,9 @@ export function GitCollabSheet({
     setBusy(true);
     setStatusMsg(null);
     try {
+      if (opts?.fieldKey || opts?.skillName) {
+        await onBeforeVcsMutation?.();
+      }
       const res = await fetch("/api/vcs/branch-draft", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -326,6 +337,7 @@ export function GitCollabSheet({
     setStatusMsg(null);
     setDirtyActionPrompt(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch("/api/vcs/branch-sync-main", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -373,6 +385,7 @@ export function GitCollabSheet({
     setStatusMsg(null);
     setDirtyActionPrompt(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch("/api/vcs/merge-requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -403,16 +416,26 @@ export function GitCollabSheet({
     }
   };
 
-  const handleMergeMr = async (mrId: string) => {
+  const mainHeadCommitId =
+    branches.find((b) => b.name === "main")?.headCommitId ?? undefined;
+
+  const handleMergeMr = async (mr: VcsMergeRequest) => {
     setBusy(true);
     setStatusMsg(null);
     try {
+      await onBeforeVcsMutation?.();
+      const sourceBranchHead =
+        branches.find((b) => b.name === mr.sourceBranch)?.headCommitId ??
+        undefined;
       const res = await fetch(
-        `/api/vcs/merge-requests/${encodeURIComponent(mrId)}/merge`,
+        `/api/vcs/merge-requests/${encodeURIComponent(mr.id)}/merge`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
+          body: JSON.stringify({
+            expectedMainHeadCommitId: mainHeadCommitId,
+            expectedSourceCommitId: sourceBranchHead,
+          }),
         },
       );
       const data = await res.json();
@@ -427,6 +450,48 @@ export function GitCollabSheet({
     }
   };
 
+  const handleCloseMr = async (mrId: string) => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(
+        `/api/vcs/merge-requests/${encodeURIComponent(mrId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "closed" }),
+        },
+      );
+      const data = await res.json();
+      if (!data.ok) {
+        setStatusMsg({ type: "error", text: data.message ?? "关闭合并请求失败" });
+        return;
+      }
+      await onRefreshWorkspace();
+      setStatusMsg({ type: "success", text: "已关闭合并请求" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePreviewBranchVsMain = async (branchName: string) => {
+    if (mrPreviewBranch === branchName) {
+      setMrPreviewBranch(null);
+      setMrPreviewDiff(null);
+      return;
+    }
+    const res = await fetch(
+      `/api/vcs/diff?mode=branch-vs-main&branchName=${encodeURIComponent(branchName)}`,
+    );
+    const data = await res.json();
+    if (data.ok && data.diff) {
+      setMrPreviewBranch(branchName);
+      setMrPreviewDiff(data.diff);
+    } else {
+      setStatusMsg({ type: "error", text: data.message ?? "获取与 main 差异失败" });
+    }
+  };
+
   const handleDirectMergeMain = async (extra?: {
     autoCommitMessage?: string;
     discardDraft?: boolean;
@@ -435,12 +500,15 @@ export function GitCollabSheet({
     setStatusMsg(null);
     setDirtyActionPrompt(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch("/api/vcs/branch-merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           branchName: activeBranch,
           title: mrTitle.trim() || `合入 ${activeBranch} 到 main`,
+          expectedMainHeadCommitId: mainHeadCommitId,
+          expectedSourceCommitId: headCommitId || undefined,
           ...extra,
         }),
       });
@@ -464,6 +532,7 @@ export function GitCollabSheet({
     setBusy(true);
     setStatusMsg(null);
     try {
+      await onBeforeVcsMutation?.();
       const res = await fetch(
         `/api/vcs/commits/${encodeURIComponent(commitId)}/revert`,
         {
@@ -1073,20 +1142,84 @@ export function GitCollabSheet({
                               </div>
                             </div>
 
-                            {mr.status === "open" && currentRole === "main_maintainer" && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={busy}
-                                onClick={() => void handleMergeMr(mr.id)}
-                                className="h-8 gap-1.5 text-xs"
-                              >
-                                <GitMerge className="h-3.5 w-3.5" />
-                                审批并合入 main
-                              </Button>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {mr.status === "open" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={() => void handlePreviewBranchVsMain(mr.sourceBranch)}
+                                  className="h-8 text-xs"
+                                >
+                                  {mrPreviewBranch === mr.sourceBranch ? "收起差异" : "对比 main 差异"}
+                                </Button>
+                              )}
+                              {mr.status === "open" &&
+                                (mr.authorUserId === currentUserId ||
+                                  currentRole === "main_maintainer") && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => void handleCloseMr(mr.id)}
+                                    className="h-8 text-xs text-muted-foreground"
+                                  >
+                                    关闭请求
+                                  </Button>
+                                )}
+                              {mr.status === "open" && currentRole === "main_maintainer" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={busy}
+                                  onClick={() => void handleMergeMr(mr)}
+                                  className="h-8 gap-1.5 text-xs"
+                                >
+                                  <GitMerge className="h-3.5 w-3.5" />
+                                  审批并合入 main
+                                </Button>
+                              )}
+                            </div>
                           </div>
                         ))}
+                      </div>
+                    )}
+                    {mrPreviewBranch && mrPreviewDiff && (
+                      <div className="mt-3 space-y-2 rounded-xl border border-border bg-muted/20 p-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold">
+                            分支 {mrPreviewBranch} 相对 main 的变更预览
+                          </span>
+                          <Badge variant="outline">
+                            {mrPreviewDiff.summary.text || "无变更"}
+                          </Badge>
+                        </div>
+                        {!mrPreviewDiff.hasChanges ? (
+                          <div className="text-muted-foreground">当前与 main 无差异</div>
+                        ) : (
+                          <>
+                            {mrPreviewDiff.fields
+                              .filter((f) => f.status !== "unchanged")
+                              .map((f) => (
+                                <div key={f.key} className="space-y-1">
+                                  <div className="font-medium">{f.label}</div>
+                                  <LineDiffView lines={f.lines} />
+                                </div>
+                              ))}
+                            {mrPreviewDiff.skills
+                              .filter((s) => s.status !== "unchanged")
+                              .map((s) => (
+                                <div key={s.fileName} className="space-y-1">
+                                  <div className="font-medium">
+                                    Skill: {s.fileName} ({s.status})
+                                  </div>
+                                  <LineDiffView lines={s.lines} />
+                                </div>
+                              ))}
+                          </>
+                        )}
                       </div>
                     )}
                   </div>

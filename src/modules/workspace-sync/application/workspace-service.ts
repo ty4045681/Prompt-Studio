@@ -146,8 +146,25 @@ export class WorkspaceService {
       if (!existing) {
         throw new AppError("USER_NOT_FOUND", "用户工作区尚未初始化", 404);
       }
+      if (existing.revision !== params.expectedRevision) {
+        throw new AppError(
+          "WORKSPACE_REVISION_CONFLICT",
+          "工作区状态已被新设备更新，请对齐最新版本后重试",
+          409,
+          { data: { currentRevision: existing.revision } },
+        );
+      }
 
       const targetBranch = params.state.activeBranch || existing.activeBranch;
+      if (params.branchSnapshot !== undefined || sanitizedRuntime !== undefined) {
+        this.vcs.saveBranchDraftInTx({
+          userId: params.userId,
+          branchName: targetBranch,
+          snapshot: params.branchSnapshot,
+          runtimeState: sanitizedRuntime,
+        });
+      }
+
       const nextGlobal: GlobalWorkspaceStatePayload = {
         ...params.state,
         activeBranch: targetBranch,
@@ -171,15 +188,6 @@ export class WorkspaceService {
       return nextGlobal;
     });
 
-    if (params.branchSnapshot !== undefined || sanitizedRuntime !== undefined) {
-      this.vcs.saveBranchDraft({
-        userId: params.userId,
-        branchName: updatedGlobal.activeBranch,
-        snapshot: params.branchSnapshot,
-        runtimeState: sanitizedRuntime,
-      });
-    }
-
     const branchView = this.vcs.getEffectiveBranchView(
       params.userId,
       updatedGlobal.activeBranch,
@@ -194,9 +202,22 @@ export class WorkspaceService {
   switchBranch(userId: string, branchName: string): BootstrapPayload {
     const view = this.vcs.getEffectiveBranchView(userId, branchName);
     this.uow.runInWriteTransaction(() => {
+      const existing = this.repo.getWorkspaceStateRow(userId);
+      if (!existing) {
+        throw new AppError("USER_NOT_FOUND", "用户工作区尚未初始化", 404);
+      }
+      const parsedState = JSON.parse(
+        existing.stateJson,
+      ) as GlobalWorkspaceStatePayload;
+      const nextGlobal: GlobalWorkspaceStatePayload = {
+        ...parsedState,
+        activeBranch: view.branch.name,
+        revision: existing.revision + 1,
+      };
       this.repo.updateActiveBranchOnly(
         userId,
         view.branch.name,
+        JSON.stringify(nextGlobal),
         new Date().toISOString(),
       );
     });

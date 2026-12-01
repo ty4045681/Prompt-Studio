@@ -260,6 +260,23 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     return this.mapGroupRow(groupRow, runs);
   }
 
+  private runInImmediateTx<T>(fn: () => T): T {
+    if (this.db.isTransaction) {
+      return fn();
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const res = fn();
+      this.db.exec("COMMIT");
+      return res;
+    } catch (err) {
+      if (this.db.isTransaction) {
+        this.db.exec("ROLLBACK");
+      }
+      throw err;
+    }
+  }
+
   async saveRuns(
     ctx: RequestContext,
     input: SaveExperimentsInput,
@@ -270,76 +287,80 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     const branchName = input.branchName?.trim() || "main";
     const creatorLabel = ctx.username || ctx.actorId || "local";
 
-    const existing = this.db
-      .prepare(
-        `SELECT id FROM comparison_groups
-         WHERE tenant_id = ? AND owner_user_id = ? AND branch_name = ? AND input_hash = ?`,
-      )
-      .get(ctx.tenantId, ownerUserId, branchName, input.inputHash) as
-      | { id: string }
-      | undefined;
-
-    const groupId = existing?.id ?? crypto.randomUUID();
-
-    if (!existing) {
-      this.db
+    const groupId = this.runInImmediateTx(() => {
+      const existing = this.db
         .prepare(
-          `INSERT INTO comparison_groups (
-            id, input_hash, tenant_id, created_by, owner_user_id, branch_name, base_commit_id,
-            lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
-            stage2_inputs_json, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, ?)`,
+          `SELECT id FROM comparison_groups
+           WHERE tenant_id = ? AND owner_user_id = ? AND branch_name = ? AND input_hash = ?`,
         )
-        .run(
-          groupId,
+        .get(ctx.tenantId, ownerUserId, branchName, input.inputHash) as
+        | { id: string }
+        | undefined;
+
+      const nextGroupId = existing?.id ?? crypto.randomUUID();
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO comparison_groups (
+              id, input_hash, tenant_id, created_by, owner_user_id, branch_name, base_commit_id,
+              lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
+              stage2_inputs_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            nextGroupId,
+            input.inputHash,
+            ctx.tenantId,
+            creatorLabel,
+            ownerUserId,
+            branchName,
+            input.baseCommitId ?? null,
+            input.title?.trim() || defaultTitle,
+            JSON.stringify(input.stage1Inputs),
+            JSON.stringify(input.stage1Output),
+            JSON.stringify(input.stage2Inputs),
+            now,
+            now,
+          );
+      } else {
+        this.db
+          .prepare(
+            `UPDATE comparison_groups SET updated_at = ? WHERE tenant_id = ? AND id = ?`,
+          )
+          .run(now, ctx.tenantId, nextGroupId);
+      }
+
+      const insertRun = this.db.prepare(
+        `INSERT INTO experiment_runs (
+          id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
+          temperature, stage1_model, stage2_output_json, rendered_prompt_json,
+          raw_response, latency_ms, usage_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      for (const item of input.runs) {
+        insertRun.run(
+          crypto.randomUUID(),
+          nextGroupId,
           input.inputHash,
           ctx.tenantId,
           creatorLabel,
-          ownerUserId,
-          branchName,
-          input.baseCommitId ?? null,
-          input.title?.trim() || defaultTitle,
-          JSON.stringify(input.stage1Inputs),
-          JSON.stringify(input.stage1Output),
-          JSON.stringify(input.stage2Inputs),
-          now,
+          item.providerId,
+          item.modelId,
+          item.temperature,
+          item.stage1Model,
+          JSON.stringify(item.stage2Output),
+          JSON.stringify(item.renderedPrompt),
+          item.rawResponse,
+          Math.round(item.latencyMs),
+          item.usage ? JSON.stringify(item.usage) : null,
           now,
         );
-    } else {
-      this.db
-        .prepare(
-          `UPDATE comparison_groups SET updated_at = ? WHERE tenant_id = ? AND id = ?`,
-        )
-        .run(now, ctx.tenantId, groupId);
-    }
+      }
 
-    const insertRun = this.db.prepare(
-      `INSERT INTO experiment_runs (
-        id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
-        temperature, stage1_model, stage2_output_json, rendered_prompt_json,
-        raw_response, latency_ms, usage_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-
-    for (const item of input.runs) {
-      insertRun.run(
-        crypto.randomUUID(),
-        groupId,
-        input.inputHash,
-        ctx.tenantId,
-        creatorLabel,
-        item.providerId,
-        item.modelId,
-        item.temperature,
-        item.stage1Model,
-        JSON.stringify(item.stage2Output),
-        JSON.stringify(item.renderedPrompt),
-        item.rawResponse,
-        Math.round(item.latencyMs),
-        item.usage ? JSON.stringify(item.usage) : null,
-        now,
-      );
-    }
+      return nextGroupId;
+    });
 
     return (await this.getGroup(ctx.tenantId, groupId))!;
   }
@@ -374,41 +395,43 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     runId: string,
     actor?: ExperimentActorGuard,
   ): Promise<boolean> {
-    const existing = this.db
-      .prepare(
-        `SELECT r.group_id, g.owner_user_id
-         FROM experiment_runs r
-         JOIN comparison_groups g ON g.id = r.group_id
-         WHERE r.tenant_id = ? AND r.id = ?`,
-      )
-      .get(tenantId, runId) as { group_id: string; owner_user_id: string } | undefined;
+    return this.runInImmediateTx(() => {
+      const existing = this.db
+        .prepare(
+          `SELECT r.group_id, g.owner_user_id
+           FROM experiment_runs r
+           JOIN comparison_groups g ON g.id = r.group_id
+           WHERE r.tenant_id = ? AND r.id = ?`,
+        )
+        .get(tenantId, runId) as { group_id: string; owner_user_id: string } | undefined;
 
-    if (!existing) return false;
+      if (!existing) return false;
 
-    if (
-      actor &&
-      existing.owner_user_id !== actor.userId &&
-      existing.owner_user_id !== "legacy" &&
-      actor.role !== "main_maintainer"
-    ) {
-      throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以删除该对比记录", 403);
-    }
+      if (
+        actor &&
+        existing.owner_user_id !== actor.userId &&
+        existing.owner_user_id !== "legacy" &&
+        actor.role !== "main_maintainer"
+      ) {
+        throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以删除该对比记录", 403);
+      }
 
-    this.db
-      .prepare(`DELETE FROM experiment_runs WHERE tenant_id = ? AND id = ?`)
-      .run(tenantId, runId);
-
-    const remaining = this.db
-      .prepare(`SELECT COUNT(*) as cnt FROM experiment_runs WHERE tenant_id = ? AND group_id = ?`)
-      .get(tenantId, existing.group_id) as { cnt: number };
-
-    if (remaining.cnt === 0) {
       this.db
-        .prepare(`DELETE FROM comparison_groups WHERE tenant_id = ? AND id = ?`)
-        .run(tenantId, existing.group_id);
-    }
+        .prepare(`DELETE FROM experiment_runs WHERE tenant_id = ? AND id = ?`)
+        .run(tenantId, runId);
 
-    return true;
+      const remaining = this.db
+        .prepare(`SELECT COUNT(*) as cnt FROM experiment_runs WHERE tenant_id = ? AND group_id = ?`)
+        .get(tenantId, existing.group_id) as { cnt: number };
+
+      if (remaining.cnt === 0) {
+        this.db
+          .prepare(`DELETE FROM comparison_groups WHERE tenant_id = ? AND id = ?`)
+          .run(tenantId, existing.group_id);
+      }
+
+      return true;
+    });
   }
 
   close(): void {

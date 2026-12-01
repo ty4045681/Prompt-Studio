@@ -88,14 +88,19 @@ export class SqliteWorkspaceRepository {
     return Number(res.changes) > 0;
   }
 
-  updateActiveBranchOnly(userId: string, branchName: string, updatedAt: string): void {
+  updateActiveBranchOnly(
+    userId: string,
+    branchName: string,
+    stateJson: string,
+    updatedAt: string,
+  ): void {
     this.db
       .prepare(
         `UPDATE user_workspace_states
-         SET active_branch = ?, updated_at = ?
+         SET active_branch = ?, revision = revision + 1, state_json = ?, updated_at = ?
          WHERE user_id = ?`,
       )
-      .run(branchName, updatedAt, userId);
+      .run(branchName, stateJson, updatedAt, userId);
   }
 
   listProviderSecrets(userId: string): StoredProviderSecretRow[] {

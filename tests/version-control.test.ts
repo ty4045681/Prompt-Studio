@@ -293,6 +293,53 @@ describe("version-control", () => {
 
       vcs.deleteBranch({ userId: "u-alice", branchName: "feat/shared" });
       expect(vcs.listBranches("u-alice").some((b) => b.name === "feat/shared")).toBe(false);
+
+      // Branch-vs-main diff, revertCommitOnBranch, and closeMergeRequest coverage (Review Minor #8)
+      vcs.createBranch({ userId: "u-bob", name: "work/close-test", fromRef: "main" });
+      const closeView = vcs.getEffectiveBranchView("u-bob", "work/close-test");
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "work/close-test",
+        snapshot: {
+          ...closeView.snapshot,
+          stage1SystemPrompt: "Draft line A",
+        },
+      });
+      const c1 = vcs.commitBranchDraft({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "work/close-test",
+        message: "Update S1 system prompt",
+      });
+
+      const branchVsMainDiff = vcs.diffCommitsOrWorking({
+        userId: "u-bob",
+        mode: "branch-vs-main",
+        branchName: "work/close-test",
+      });
+      expect(branchVsMainDiff.hasChanges).toBe(true);
+
+      const openedMr = vcs.createMergeRequest({
+        userId: "u-bob",
+        username: "Bob",
+        sourceBranch: "work/close-test",
+        title: "MR to close",
+      });
+      const closedMr = vcs.closeMergeRequest({
+        userId: "u-bob",
+        mergeRequestId: openedMr.id,
+      });
+      expect(closedMr.status).toBe("closed");
+
+      const revertedCommit = vcs.revertCommitOnBranch({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "work/close-test",
+        commitId: c1.id,
+      });
+      expect(revertedCommit.message).toContain(c1.id);
+      const afterRevert = vcs.getEffectiveBranchView("u-bob", "work/close-test");
+      expect(afterRevert.snapshot.stage1SystemPrompt).toBe(closeView.snapshot.stage1SystemPrompt);
     } finally {
       db.close();
     }

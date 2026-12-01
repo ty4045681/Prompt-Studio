@@ -87,13 +87,16 @@ export function ProviderConfigSheet({
     text: string;
   } | null>(null);
 
+  const wasOpenRef = React.useRef(false);
+
   React.useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setDraft(overrides);
       setClearedKeyProviders({});
       setValidationErrors({});
       setSaveFeedback(null);
     }
+    wasOpenRef.current = open;
   }, [open, overrides]);
 
   const anyLoading = providers.some((p) => remoteModels[p.id]?.loading);
@@ -114,6 +117,16 @@ export function ProviderConfigSheet({
       if (!res.ok) {
         setSaveFeedback({ type: "error", text: res.message ?? "保存渠道配置失败" });
       } else {
+        const sanitizedDraft: ProviderUserOverridesMap = {};
+        for (const [pid, cfg] of Object.entries(nextMap)) {
+          if (!cfg) continue;
+          sanitizedDraft[pid as ProviderId] = {
+            baseUrl: cfg.baseUrl,
+            customModels: cfg.customModels ?? [],
+          };
+        }
+        setDraft(sanitizedDraft);
+        setClearedKeyProviders({});
         setSaveFeedback({ type: "success", text: "已加密保存至云端账号" });
       }
       return res.ok;

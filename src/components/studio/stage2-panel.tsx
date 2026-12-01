@@ -464,7 +464,7 @@ export function Stage2Panel({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={locked}
+                      disabled={locked || readOnlyAssets}
                       onClick={() => quickUploadRef.current?.click()}
                       className="h-7 gap-1 px-2 text-xs"
                     >

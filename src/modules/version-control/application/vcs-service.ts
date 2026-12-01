@@ -404,6 +404,53 @@ export class VcsService {
     };
   }
 
+  saveBranchDraftInTx(params: {
+    userId: string;
+    branchName: string;
+    snapshot?: WorkspaceAssetSnapshot | null;
+    runtimeState?: BranchRuntimeState | null;
+  }): void {
+    const branch = this.repo.getBranch(params.branchName);
+    if (!branch) {
+      throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
+    }
+    if (branch.isProtected && params.snapshot !== undefined && params.snapshot !== null) {
+      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+      if (!snapshotsEqual(headSnap, params.snapshot)) {
+        throw new AppError(
+          "PROTECTED_BRANCH",
+          "受保护主干分支 main 禁止直接修改，请先基于 main 新建开发分支",
+          403,
+        );
+      }
+    }
+
+    const existing = this.repo.getDraft(params.userId, params.branchName);
+    const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+    const nextSnapshot = branch.isProtected
+      ? null
+      : params.snapshot !== undefined
+        ? params.snapshot && !snapshotsEqual(headSnap, params.snapshot)
+          ? canonicalizeAssetSnapshot(params.snapshot)
+          : null
+        : (existing?.snapshot ?? null);
+
+    const nextRuntime =
+      params.runtimeState !== undefined
+        ? params.runtimeState
+        : (existing?.runtimeState ??
+          createDefaultBranchRuntimeState(nextSnapshot ?? headSnap));
+
+    this.repo.upsertDraft({
+      userId: params.userId,
+      branchName: params.branchName,
+      baseCommitId: existing?.baseCommitId ?? branch.headCommitId,
+      snapshot: nextSnapshot,
+      runtimeState: nextRuntime,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
   saveBranchDraft(params: {
     userId: string;
     branchName: string;
@@ -411,44 +458,7 @@ export class VcsService {
     runtimeState?: BranchRuntimeState | null;
   }): EffectiveBranchView {
     this.uow.runInWriteTransaction(() => {
-      const branch = this.repo.getBranch(params.branchName);
-      if (!branch) {
-        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
-      }
-      if (branch.isProtected && params.snapshot !== undefined && params.snapshot !== null) {
-        const headSnap = this.getSnapshotForCommit(branch.headCommitId);
-        if (!snapshotsEqual(headSnap, params.snapshot)) {
-          throw new AppError(
-            "PROTECTED_BRANCH",
-            "受保护主干分支 main 禁止直接修改，请先基于 main 新建开发分支",
-            403,
-          );
-        }
-      }
-
-      const existing = this.repo.getDraft(params.userId, params.branchName);
-      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
-      const nextSnapshot = branch.isProtected
-        ? null
-        : params.snapshot !== undefined
-          ? params.snapshot && !snapshotsEqual(headSnap, params.snapshot)
-            ? canonicalizeAssetSnapshot(params.snapshot)
-            : null
-          : existing?.snapshot ?? null;
-
-      const nextRuntime =
-        params.runtimeState !== undefined
-          ? params.runtimeState
-          : (existing?.runtimeState ?? createDefaultBranchRuntimeState(nextSnapshot ?? headSnap));
-
-      this.repo.upsertDraft({
-        userId: params.userId,
-        branchName: params.branchName,
-        baseCommitId: existing?.baseCommitId ?? branch.headCommitId,
-        snapshot: nextSnapshot,
-        runtimeState: nextRuntime,
-        updatedAt: new Date().toISOString(),
-      });
+      this.saveBranchDraftInTx(params);
     });
 
     return this.getEffectiveBranchView(params.userId, params.branchName);
@@ -1362,28 +1372,36 @@ export class VcsService {
       );
     }
 
-    const view = this.getEffectiveBranchView(userId, branchName);
-    if (view.branch.isProtected) {
-      throw new AppError(
-        "PROTECTED_BRANCH",
-        "受保护主干分支 main 禁止直接修改 Skill，请先切出开发分支",
-        403,
-      );
-    }
-
-    const nextSnapshot: WorkspaceAssetSnapshot = {
-      ...view.snapshot,
-      skills: {
-        ...view.snapshot.skills,
-        [fileName]: content,
-      },
-    };
-    const updated = this.saveBranchDraft({
-      userId,
-      branchName,
-      snapshot: nextSnapshot,
+    this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${branchName} 不存在`, 404);
+      }
+      if (branch.isProtected) {
+        throw new AppError(
+          "PROTECTED_BRANCH",
+          "受保护主干分支 main 禁止直接修改 Skill，请先切出开发分支",
+          403,
+        );
+      }
+      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+      const existingDraft = this.repo.getDraft(userId, branchName);
+      const currentSnap = existingDraft?.snapshot ?? headSnap;
+      const nextSnapshot: WorkspaceAssetSnapshot = {
+        ...currentSnap,
+        skills: {
+          ...currentSnap.skills,
+          [fileName]: content,
+        },
+      };
+      this.saveBranchDraftInTx({
+        userId,
+        branchName,
+        snapshot: nextSnapshot,
+      });
     });
 
+    const updated = this.getEffectiveBranchView(userId, branchName);
     return {
       name,
       fileName,
@@ -1399,26 +1417,34 @@ export class VcsService {
     fileNameOrName: string,
   ): boolean {
     const { fileName } = normalizeSkillFileName(fileNameOrName);
-    const view = this.getEffectiveBranchView(userId, branchName);
-    if (view.branch.isProtected) {
-      throw new AppError(
-        "PROTECTED_BRANCH",
-        "受保护主干分支 main 禁止直接删除 Skill，请先切出开发分支",
-        403,
-      );
-    }
-    if (!(fileName in view.snapshot.skills)) {
-      return false;
-    }
+    return this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${branchName} 不存在`, 404);
+      }
+      if (branch.isProtected) {
+        throw new AppError(
+          "PROTECTED_BRANCH",
+          "受保护主干分支 main 禁止直接删除 Skill，请先切出开发分支",
+          403,
+        );
+      }
+      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+      const existingDraft = this.repo.getDraft(userId, branchName);
+      const currentSnap = existingDraft?.snapshot ?? headSnap;
+      if (!(fileName in currentSnap.skills)) {
+        return false;
+      }
 
-    const nextSkills = { ...view.snapshot.skills };
-    delete nextSkills[fileName];
-    this.saveBranchDraft({
-      userId,
-      branchName,
-      snapshot: { ...view.snapshot, skills: nextSkills },
+      const nextSkills = { ...currentSnap.skills };
+      delete nextSkills[fileName];
+      this.saveBranchDraftInTx({
+        userId,
+        branchName,
+        snapshot: { ...currentSnap, skills: nextSkills },
+      });
+      return true;
     });
-    return true;
   }
 
   matchSkillForBranch(

@@ -346,4 +346,58 @@ describe("workspace-sync and app-container", () => {
       container.close();
     }
   });
+
+  it("increments revision on switchBranch and rolls back saveWorkspaceState atomically on PROTECTED_BRANCH", () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const login = container.identity.login({
+        username: "Alice",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+      const before = container.workspace.getBootstrapPayload(login.user.id);
+      const revBefore = before.workspaceState.revision;
+
+      // switchBranch must increment revision & sync state_json.activeBranch
+      const switched = container.workspace.switchBranch(login.user.id, "main");
+      expect(switched.workspaceState.activeBranch).toBe("main");
+      expect(switched.workspaceState.revision).toBe(revBefore + 1);
+
+      // Stale pre-switch revision is rejected
+      expect(() =>
+        container.workspace.saveWorkspaceState({
+          userId: login.user.id,
+          sessionId: login.session.id,
+          expectedRevision: revBefore,
+          state: before.workspaceState,
+        }),
+      ).toThrowError(AppError);
+
+      // Saving a modified branchSnapshot while on protected main must fail AND not advance revision
+      expect(() =>
+        container.workspace.saveWorkspaceState({
+          userId: login.user.id,
+          sessionId: login.session.id,
+          expectedRevision: switched.workspaceState.revision,
+          state: switched.workspaceState,
+          branchSnapshot: {
+            ...switched.branchView.snapshot,
+            stage1SystemPrompt: "illegal-main-edit",
+          },
+        }),
+      ).toThrowError(AppError);
+
+      const afterFailedSave = container.workspace.getBootstrapPayload(login.user.id);
+      expect(afterFailedSave.workspaceState.revision).toBe(switched.workspaceState.revision);
+    } finally {
+      container.close();
+    }
+  });
 });
