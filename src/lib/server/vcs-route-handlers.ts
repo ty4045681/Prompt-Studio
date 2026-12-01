@@ -1,0 +1,258 @@
+import { NextResponse } from "next/server";
+import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
+import { requireRequestContext } from "@/lib/server/request-context";
+import type {
+  BranchRuntimeState,
+  ConflictResolutionChoice,
+  SnapshotFieldKey,
+  WorkspaceAssetSnapshot,
+} from "@/modules/version-control/domain/models";
+import { getAppContainer } from "@/shared/app-container";
+
+export async function handleDraftPut(request: Request, explicitBranchName?: string) {
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: true });
+    const body = (await parseJsonBody(request)) as {
+      branchName?: string;
+      snapshot?: WorkspaceAssetSnapshot | null;
+      runtimeState?: BranchRuntimeState | null;
+    };
+    const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
+    if (!branchName) {
+      return apiError(400, "VALIDATION_ERROR", "请指定目标分支名称");
+    }
+    const container = getAppContainer();
+    const view = container.vcs.saveBranchDraft({
+      userId: ctx.userId,
+      branchName,
+      snapshot: body.snapshot,
+      runtimeState: body.runtimeState,
+    });
+    return NextResponse.json({
+      ok: true,
+      branchView: view,
+      branches: container.vcs.listBranches(ctx.userId),
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+export async function handleDraftDelete(request: Request, explicitBranchName?: string) {
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: true });
+    const url = new URL(request.url);
+    let body: {
+      branchName?: string;
+      fieldKey?: SnapshotFieldKey;
+      skillName?: string;
+    } = {};
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      // query-only DELETE allowed
+    }
+    const branchName = (
+      explicitBranchName ??
+      url.searchParams.get("branchName") ??
+      body.branchName ??
+      ""
+    ).trim();
+    if (!branchName) {
+      return apiError(400, "VALIDATION_ERROR", "请指定目标分支名称");
+    }
+
+    const container = getAppContainer();
+    const view = container.vcs.discardBranchDraft({
+      userId: ctx.userId,
+      branchName,
+      fieldKey: (url.searchParams.get("fieldKey") as SnapshotFieldKey | null) ?? body.fieldKey,
+      skillName: url.searchParams.get("skillName") ?? body.skillName,
+    });
+    return NextResponse.json({
+      ok: true,
+      branchView: view,
+      branches: container.vcs.listBranches(ctx.userId),
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+export async function handleBranchCommit(request: Request, explicitBranchName?: string) {
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: true });
+    const body = (await parseJsonBody(request)) as {
+      branchName?: string;
+      message?: string;
+      expectedHeadCommitId?: string;
+    };
+    const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
+    if (!branchName) {
+      return apiError(400, "VALIDATION_ERROR", "请指定要提交的分支名称");
+    }
+    const container = getAppContainer();
+    const commit = container.vcs.commitBranchDraft({
+      userId: ctx.userId,
+      username: ctx.username,
+      branchName,
+      message: body.message ?? "",
+      expectedHeadCommitId: body.expectedHeadCommitId,
+    });
+    const branchView = container.vcs.getEffectiveBranchView(ctx.userId, branchName);
+    return NextResponse.json({
+      ok: true,
+      commit,
+      branchView,
+      branches: container.vcs.listBranches(ctx.userId),
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+export async function handleSyncHead(request: Request, explicitBranchName?: string) {
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: true });
+    const body = (await parseJsonBody(request)) as {
+      branchName?: string;
+      resolutions?: Record<string, ConflictResolutionChoice>;
+    };
+    const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
+    if (!branchName) {
+      return apiError(400, "VALIDATION_ERROR", "请指定要同步的分支名称");
+    }
+    const container = getAppContainer();
+    const outcome = container.vcs.syncBranchHead({
+      userId: ctx.userId,
+      branchName,
+      resolutions: body.resolutions,
+    });
+    if (outcome.hasConflicts) {
+      return NextResponse.json(
+        {
+          ok: false,
+          errorCode: "MERGE_CONFLICT",
+          message: "同步分支最新提交存在三方冲突，请在弹窗中解决",
+          data: {
+            mode: "sync-head",
+            branchName,
+            conflicts: outcome.conflicts,
+            baseSnapshot: outcome.baseSnapshot,
+            oursSnapshot: outcome.oursSnapshot,
+            theirsSnapshot: outcome.theirsSnapshot,
+          },
+        },
+        { status: 409 },
+      );
+    }
+    const branchView = container.vcs.getEffectiveBranchView(ctx.userId, branchName);
+    return NextResponse.json({
+      ok: true,
+      branchView,
+      branches: container.vcs.listBranches(ctx.userId),
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+export async function handleSyncMain(request: Request, explicitBranchName?: string) {
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: true });
+    const body = (await parseJsonBody(request)) as {
+      branchName?: string;
+      autoCommitMessage?: string;
+      discardDraft?: boolean;
+      resolutions?: Record<string, ConflictResolutionChoice>;
+    };
+    const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
+    if (!branchName) {
+      return apiError(400, "VALIDATION_ERROR", "请指定目标开发分支");
+    }
+    const container = getAppContainer();
+    const outcome = container.vcs.syncMainIntoBranch({
+      userId: ctx.userId,
+      username: ctx.username,
+      branchName,
+      autoCommitMessage: body.autoCommitMessage,
+      discardDraft: body.discardDraft,
+      resolutions: body.resolutions,
+    });
+    if (outcome.status === "conflict") {
+      return NextResponse.json(
+        {
+          ok: false,
+          errorCode: "MERGE_CONFLICT",
+          message: "与最新 main 分支存在三方冲突，请先在弹窗中逐项解决",
+          data: {
+            mode: "sync-main",
+            branchName,
+            conflicts: outcome.conflicts,
+            baseSnapshot: outcome.baseSnapshot,
+            oursSnapshot: outcome.oursSnapshot,
+            theirsSnapshot: outcome.theirsSnapshot,
+          },
+        },
+        { status: 409 },
+      );
+    }
+    const branchView = container.vcs.getEffectiveBranchView(ctx.userId, branchName);
+    return NextResponse.json({
+      ok: true,
+      status: outcome.status,
+      commit: outcome.commit ?? null,
+      branchView,
+      branches: container.vcs.listBranches(ctx.userId),
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+export async function handleDirectMergeToMain(
+  request: Request,
+  explicitBranchName?: string,
+) {
+  try {
+    const ctx = requireRequestContext(request, {
+      touchActivity: true,
+      requireRole: "main_maintainer",
+    });
+    const body = (await parseJsonBody(request)) as {
+      branchName?: string;
+      title?: string;
+      reviewNote?: string;
+      expectedMainHeadCommitId?: string;
+      expectedSourceCommitId?: string;
+      autoCommitMessage?: string;
+      discardDraft?: boolean;
+    };
+    const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
+    if (!branchName) {
+      return apiError(400, "VALIDATION_ERROR", "请指定要合入 main 的来源分支");
+    }
+
+    const container = getAppContainer();
+    const result = container.vcs.mergeIntoMain({
+      actorUserId: ctx.userId,
+      actorUsername: ctx.username,
+      sourceBranch: branchName,
+      title: body.title,
+      reviewNote: body.reviewNote,
+      expectedMainHeadCommitId: body.expectedMainHeadCommitId,
+      expectedSourceCommitId: body.expectedSourceCommitId,
+      autoCommitMessage: body.autoCommitMessage,
+      discardDraft: body.discardDraft,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      ...result,
+      branches: container.vcs.listBranches(ctx.userId),
+      mergeRequests: container.vcs.listMergeRequests(),
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
