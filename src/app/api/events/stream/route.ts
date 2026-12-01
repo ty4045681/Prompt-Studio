@@ -3,7 +3,7 @@ import { requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
-export const dynamic = "forced-dynamic";
+export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
