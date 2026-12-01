@@ -6,6 +6,18 @@ export const STAGE2_MAX_PARALLEL_MODELS = 4;
 export const DEFAULT_TEMPERATURE = 0.2;
 export const MAX_SKILL_FILE_BYTES = 524_288; // 512 KB
 
+export const SESSION_COOKIE_NAME = "studio_session";
+export const DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 3600;
+export const WORKSPACE_AUTOSAVE_DEBOUNCE_MS = 600;
+export const ACTIVITY_HEARTBEAT_INTERVAL_MS = 60_000;
+export const SESSION_SWEEP_INTERVAL_MS = 60_000;
+export const SSE_HEARTBEAT_INTERVAL_MS = 25_000;
+export const MAX_SSE_CONNECTIONS_PER_SESSION = 4;
+export const MAX_WORKSPACE_STATE_BYTES = 4_194_304; // 4 MB
+export const LIVE_RAW_RESPONSE_CACHE_CHARS = 65_536; // 64 KB
+export const LOGOUT_FLUSH_TIMEOUT_MS = 3_000;
+export const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
 export const PROVIDER_REGISTRY: Record<ProviderId, ProviderDefinition> = {
   openrouter: {
     id: "openrouter",

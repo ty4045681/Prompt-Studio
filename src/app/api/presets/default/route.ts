@@ -1,19 +1,24 @@
 import { NextResponse } from "next/server";
 import { DEFAULT_PRESET_RESPONSE } from "@/lib/presets";
-import { resolveRequestContext } from "@/lib/server/request-context";
-import { getSkillRepository } from "@/lib/server/skill-repository";
+import { handleRouteError } from "@/lib/server/api-response";
+import { requireRequestContext } from "@/lib/server/request-context";
+import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  const ctx = resolveRequestContext(request);
-  const skillRepo = getSkillRepository();
-  await skillRepo.seedDefaults(ctx.tenantId);
-  const skills = await skillRepo.list(ctx.tenantId);
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: true });
+    const container = getAppContainer();
+    const branchName = container.workspace.getActiveBranch(ctx.userId);
+    const skills = container.vcs.listSkillsForBranch(ctx.userId, branchName);
 
-  return NextResponse.json({
-    ok: true,
-    preset: DEFAULT_PRESET_RESPONSE,
-    skills,
-  });
+    return NextResponse.json({
+      ok: true,
+      preset: DEFAULT_PRESET_RESPONSE,
+      skills,
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
 }

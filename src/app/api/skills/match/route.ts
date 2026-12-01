@@ -1,19 +1,26 @@
 import { NextResponse } from "next/server";
-import { resolveRequestContext } from "@/lib/server/request-context";
-import { getSkillRepository } from "@/lib/server/skill-repository";
+import { handleRouteError } from "@/lib/server/api-response";
+import { requireRequestContext } from "@/lib/server/request-context";
+import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  const ctx = resolveRequestContext(request);
-  const url = new URL(request.url);
-  const domain = url.searchParams.get("domain") ?? "";
-  const repo = getSkillRepository();
-  await repo.seedDefaults(ctx.tenantId);
-  const match = await repo.matchByDomain(ctx.tenantId, domain);
+  try {
+    const ctx = requireRequestContext(request, { touchActivity: false });
+    const url = new URL(request.url);
+    const domain = url.searchParams.get("domain") ?? "";
+    const container = getAppContainer();
+    const branchName =
+      url.searchParams.get("branch")?.trim() ||
+      container.workspace.getActiveBranch(ctx.userId);
+    const match = container.vcs.matchSkillForBranch(ctx.userId, branchName, domain);
 
-  return NextResponse.json({
-    ok: true,
-    ...match,
-  });
+    return NextResponse.json({
+      ok: true,
+      ...match,
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
 }

@@ -47,25 +47,37 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import type { UserRole } from "@/modules/identity-session/domain/models";
 import { cn } from "@/lib/utils";
 import type { ComparisonGroup, ExperimentRun } from "@/types/studio";
 
 interface ComparisonPanelProps {
   groups: ComparisonGroup[];
-  selectedGroupHash: string | null;
-  onSelectGroup: (hash: string) => void;
-  onRenameGroup: (hash: string, title: string) => Promise<void>;
+  selectedGroupId: string | null;
+  scope: "mine" | "branch" | "team";
+  viewMode: "table" | "cards";
+  currentUserId: string;
+  currentRole: UserRole;
+  onChangeScope: (scope: "mine" | "branch" | "team") => void;
+  onChangeViewMode: (mode: "table" | "cards") => void;
+  onSelectGroup: (groupId: string) => void;
+  onRenameGroup: (groupId: string, title: string) => Promise<void>;
   onDeleteRun: (runId: string) => Promise<void>;
 }
 
 export function ComparisonPanel({
   groups,
-  selectedGroupHash,
+  selectedGroupId,
+  scope,
+  viewMode,
+  currentUserId,
+  currentRole,
+  onChangeScope,
+  onChangeViewMode,
   onSelectGroup,
   onRenameGroup,
   onDeleteRun,
 }: ComparisonPanelProps) {
-  const [viewMode, setViewMode] = React.useState<"table" | "cards">("table");
   const [editingTitle, setEditingTitle] = React.useState(false);
   const [draftTitle, setDraftTitle] = React.useState("");
   const [expandedThoughts, setExpandedThoughts] = React.useState<Record<string, boolean>>(
@@ -76,9 +88,16 @@ export function ComparisonPanel({
   const activeGroup = React.useMemo(() => {
     if (groups.length === 0) return null;
     return (
-      groups.find((g) => g.inputHash === selectedGroupHash) ?? groups[0]
+      groups.find((g) => g.id === selectedGroupId || g.inputHash === selectedGroupId) ??
+      groups[0]
     );
-  }, [groups, selectedGroupHash]);
+  }, [groups, selectedGroupId]);
+
+  const canModifyActiveGroup = Boolean(
+    activeGroup &&
+      (activeGroup.ownerUserId === currentUserId ||
+        currentRole === "main_maintainer"),
+  );
 
   React.useEffect(() => {
     if (activeGroup) {
@@ -94,14 +113,14 @@ export function ComparisonPanel({
       setEditingTitle(false);
       return;
     }
-    await onRenameGroup(activeGroup.inputHash, trimmed);
+    await onRenameGroup(activeGroup.id, trimmed);
     setEditingTitle(false);
   };
 
   const triggerExport = (format: "csv" | "json") => {
     if (!activeGroup) return;
-    window.location.href = `/api/experiments/export?groupHash=${encodeURIComponent(
-      activeGroup.inputHash,
+    window.location.href = `/api/experiments/export?groupId=${encodeURIComponent(
+      activeGroup.id,
     )}&format=${format}`;
   };
 
@@ -117,10 +136,24 @@ export function ComparisonPanel({
             {groups.length} 组
           </Badge>
 
+          <Select
+            value={scope}
+            onValueChange={(v) => onChangeScope(v as "mine" | "branch" | "team")}
+          >
+            <SelectTrigger className="h-8 w-[120px] text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="mine">我的对比</SelectItem>
+              <SelectItem value="branch">当前分支</SelectItem>
+              <SelectItem value="team">全部团队</SelectItem>
+            </SelectContent>
+          </Select>
+
           {activeGroup && (
             <>
               <Select
-                value={activeGroup.inputHash}
+                value={activeGroup.id}
                 onValueChange={onSelectGroup}
               >
                 <SelectTrigger className="h-8 w-[260px] text-xs">
@@ -128,47 +161,48 @@ export function ComparisonPanel({
                 </SelectTrigger>
                 <SelectContent>
                   {groups.map((g) => (
-                    <SelectItem key={g.inputHash} value={g.inputHash}>
-                      {g.title}（{g.runs.length}）
+                    <SelectItem key={g.id} value={g.id}>
+                      {g.title}（{g.ownerUsername} · {g.runs.length}）
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
 
-              {editingTitle ? (
-                <div className="flex items-center gap-1">
-                  <Input
-                    value={draftTitle}
-                    onChange={(e) => setDraftTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleSaveRename();
-                      if (e.key === "Escape") setEditingTitle(false);
-                    }}
-                    className="h-8 w-48 text-xs"
-                  />
+              {canModifyActiveGroup &&
+                (editingTitle ? (
+                  <div className="flex items-center gap-1">
+                    <Input
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSaveRename();
+                        if (e.key === "Escape") setEditingTitle(false);
+                      }}
+                      className="h-8 w-48 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSaveRename()}
+                      className="h-8 w-8 p-0"
+                      aria-label="保存对比组名称"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ) : (
                   <Button
                     type="button"
+                    variant="ghost"
                     size="sm"
-                    variant="outline"
-                    onClick={() => void handleSaveRename()}
-                    className="h-8 w-8 p-0"
-                    aria-label="保存对比组名称"
+                    onClick={() => setEditingTitle(true)}
+                    className="h-8 gap-1 px-2 text-xs text-muted-foreground"
                   >
-                    <Check className="h-3.5 w-3.5" />
+                    <Pencil className="h-3.5 w-3.5" />
+                    重命名
                   </Button>
-                </div>
-              ) : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setEditingTitle(true)}
-                  className="h-8 gap-1 px-2 text-xs text-muted-foreground"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                  重命名
-                </Button>
-              )}
+                ))}
             </>
           )}
         </div>
@@ -178,7 +212,7 @@ export function ComparisonPanel({
             <div className="inline-flex rounded-lg border border-border bg-muted p-0.5">
               <button
                 type="button"
-                onClick={() => setViewMode("table")}
+                onClick={() => onChangeViewMode("table")}
                 className={cn(
                   "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   viewMode === "table"
@@ -191,7 +225,7 @@ export function ComparisonPanel({
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode("cards")}
+                onClick={() => onChangeViewMode("cards")}
                 className={cn(
                   "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                   viewMode === "cards"
@@ -236,7 +270,6 @@ export function ComparisonPanel({
           </div>
         ) : (
           <div className="space-y-4">
-            {/* 对比组元信息条 */}
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge variant="info">
                 {activeGroup.stage1Output.recommended_scene}
@@ -246,6 +279,9 @@ export function ComparisonPanel({
               </Badge>
               <Badge variant="secondary">
                 Skill：{activeGroup.stage2Inputs.skillName ?? "无 Skill"}
+              </Badge>
+              <Badge variant="outline">
+                创建：{activeGroup.ownerUsername} · 分支 {activeGroup.branchName}
               </Badge>
               <span className="font-mono text-[11px] tabular-nums">
                 入参指纹：{activeGroup.inputHash.slice(0, 12)}
@@ -375,38 +411,40 @@ export function ComparisonPanel({
                               <FileCode2 className="h-3.5 w-3.5" />
                             </Button>
 
-                            <AlertDialog>
-                              <AlertDialogTrigger asChild>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                                  title="删除该条记录"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </Button>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent>
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle>
-                                    删除 {run.providerId}:{run.modelId} 对比记录？
-                                  </AlertDialogTitle>
-                                  <AlertDialogDescription>
-                                    删除后不可恢复；若这是该对比组的最后一条记录，对比组也会一并移除。
-                                  </AlertDialogDescription>
-                                </AlertDialogHeader>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel>取消</AlertDialogCancel>
-                                  <AlertDialogAction
-                                    onClick={() => void onDeleteRun(run.id)}
-                                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                            {canModifyActiveGroup && (
+                              <AlertDialog>
+                                <AlertDialogTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                                    title="删除该条记录"
                                   >
-                                    确认删除
-                                  </AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </AlertDialogTrigger>
+                                <AlertDialogContent>
+                                  <AlertDialogHeader>
+                                    <AlertDialogTitle>
+                                      删除 {run.providerId}:{run.modelId} 对比记录？
+                                    </AlertDialogTitle>
+                                    <AlertDialogDescription>
+                                      删除后不可恢复；若这是该对比组的最后一条记录，对比组也会一并移除。
+                                    </AlertDialogDescription>
+                                  </AlertDialogHeader>
+                                  <AlertDialogFooter>
+                                    <AlertDialogCancel>取消</AlertDialogCancel>
+                                    <AlertDialogAction
+                                      onClick={() => void onDeleteRun(run.id)}
+                                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                                    >
+                                      确认删除
+                                    </AlertDialogAction>
+                                  </AlertDialogFooter>
+                                </AlertDialogContent>
+                              </AlertDialog>
+                            )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -463,38 +501,40 @@ export function ComparisonPanel({
                         <FileCode2 className="h-3.5 w-3.5" />
                         快照
                       </Button>
-                      <AlertDialog>
-                        <AlertDialogTrigger asChild>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 gap-1 px-2 text-xs text-destructive hover:text-destructive"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            删除
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>
-                              删除 {run.providerId}:{run.modelId} 对比记录？
-                            </AlertDialogTitle>
-                            <AlertDialogDescription>
-                              删除后不可恢复。
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel>取消</AlertDialogCancel>
-                            <AlertDialogAction
-                              onClick={() => void onDeleteRun(run.id)}
-                              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                      {canModifyActiveGroup && (
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1 px-2 text-xs text-destructive hover:text-destructive"
                             >
-                              确认删除
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              删除
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>
+                                删除 {run.providerId}:{run.modelId} 对比记录？
+                              </AlertDialogTitle>
+                              <AlertDialogDescription>
+                                删除后不可恢复。
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>取消</AlertDialogCancel>
+                              <AlertDialogAction
+                                onClick={() => void onDeleteRun(run.id)}
+                                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                              >
+                                确认删除
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      )}
                     </div>
                   </div>
                 ))}

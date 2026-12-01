@@ -73,6 +73,7 @@ interface Stage2PanelProps {
   hasStage1Result: boolean;
   inputs: Stage2Inputs;
   onChangeInputs: (next: Stage2Inputs) => void;
+  readOnlyAssets?: boolean;
   locked: boolean;
   onToggleLock: (locked: boolean) => void;
   syncFence: boolean;
@@ -98,6 +99,8 @@ interface Stage2PanelProps {
   onChangeTemperature: (t: number) => void;
   running: boolean;
   elapsedMs: number;
+  collapsed?: boolean;
+  onToggleCollapsed?: (collapsed: boolean) => void;
   runs: Stage2RunItemView[];
   lastRenderedPrompt: RenderedPrompt | null;
   savingComparison: boolean;
@@ -112,6 +115,7 @@ export function Stage2Panel({
   hasStage1Result,
   inputs,
   onChangeInputs,
+  readOnlyAssets = false,
   locked,
   onToggleLock,
   syncFence,
@@ -137,6 +141,8 @@ export function Stage2Panel({
   onChangeTemperature,
   running,
   elapsedMs,
+  collapsed: controlledCollapsed,
+  onToggleCollapsed,
   runs,
   lastRenderedPrompt,
   savingComparison,
@@ -147,7 +153,16 @@ export function Stage2Panel({
   onOpenProviders,
 }: Stage2PanelProps) {
   const quickUploadRef = React.useRef<HTMLInputElement | null>(null);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [internalCollapsed, setInternalCollapsed] = React.useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (updater: boolean | ((v: boolean) => boolean)) => {
+    const next = typeof updater === "function" ? updater(collapsed) : updater;
+    if (onToggleCollapsed) {
+      onToggleCollapsed(next);
+    } else {
+      setInternalCollapsed(next);
+    }
+  };
   const [schemaOpen, setSchemaOpen] = React.useState(false);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [rawModal, setRawModal] = React.useState<{
@@ -462,7 +477,7 @@ export function Stage2Panel({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={locked}
+                      disabled={locked || readOnlyAssets}
                       onClick={() => quickUploadRef.current?.click()}
                       className="h-7 gap-1 px-2 text-xs"
                     >
@@ -513,15 +528,15 @@ export function Stage2Panel({
                     systemPrompt={inputs.systemPrompt}
                     userPrompt={inputs.userPrompt}
                     onChangeSystem={(val) =>
-                      !locked && onChangeInputs({ ...inputs, systemPrompt: val })
+                      !locked && !readOnlyAssets && onChangeInputs({ ...inputs, systemPrompt: val })
                     }
                     onChangeUser={(val) =>
-                      !locked && onChangeInputs({ ...inputs, userPrompt: val })
+                      !locked && !readOnlyAssets && onChangeInputs({ ...inputs, userPrompt: val })
                     }
                     variables={STAGE2_VARIABLES}
                     usedVariables={usageInfo.usedVariables}
                     appendedVariables={usageInfo.appendedVariables}
-                    readOnly={locked}
+                    readOnly={locked || readOnlyAssets}
                     accent="stage2"
                   />
                 </div>
@@ -729,10 +744,10 @@ export function Stage2Panel({
                     <CodeEditor
                       value={inputs.outputSchema}
                       onChange={(val) =>
-                        !locked && onChangeInputs({ ...inputs, outputSchema: val })
+                        !locked && !readOnlyAssets && onChangeInputs({ ...inputs, outputSchema: val })
                       }
                       language="markdown"
-                      readOnly={locked}
+                      readOnly={locked || readOnlyAssets}
                       minHeight="150px"
                       maxHeight="240px"
                       ariaLabel="Stage 2 输出结构规范"

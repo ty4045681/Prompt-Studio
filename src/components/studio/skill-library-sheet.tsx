@@ -32,25 +32,47 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import type { EffectiveBranchView } from "@/modules/version-control/application/vcs-service";
 import type { SkillDocument, SkillMeta } from "@/types/studio";
 
 interface SkillLibrarySheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   skills: SkillMeta[];
-  onSkillsChanged: (nextSkills: SkillMeta[]) => void;
+  activeBranch?: string;
+  branchVersionKey?: string;
+  onBeforeSkillMutation?: () => Promise<void>;
+  onSkillsChanged: (nextSkills: SkillMeta[], branchView?: EffectiveBranchView) => void;
   initialSelectName?: string | null;
+  readOnlyMain?: boolean;
+  onRequestNewBranch?: () => void;
+  onAuthInvalidated?: (
+    code: "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED",
+    message: string,
+    detail?: Record<string, unknown>,
+  ) => void;
 }
 
 export function SkillLibrarySheet({
   open,
   onOpenChange,
   skills,
+  activeBranch = "main",
+  branchVersionKey = "",
+  onBeforeSkillMutation,
   onSkillsChanged,
   initialSelectName,
+  readOnlyMain = false,
+  onRequestNewBranch,
+  onAuthInvalidated,
 }: SkillLibrarySheetProps) {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const skillsRef = React.useRef(skills);
+  skillsRef.current = skills;
+  const loadDocSeqRef = React.useRef(0);
+  const selectedNameRef = React.useRef<string | null>(null);
   const [selectedName, setSelectedName] = React.useState<string | null>(null);
+  selectedNameRef.current = selectedName;
   const [activeDoc, setActiveDoc] = React.useState<SkillDocument | null>(null);
   const [draftContent, setDraftContent] = React.useState("");
   const [loadingDoc, setLoadingDoc] = React.useState(false);
@@ -64,30 +86,45 @@ export function SkillLibrarySheet({
     text: string;
   } | null>(null);
 
-  const loadDoc = React.useCallback(async (fileName: string) => {
-    setSelectedName(fileName);
-    setLoadingDoc(true);
-    setStatusMsg(null);
-    try {
-      const res = await fetch(`/api/skills/${encodeURIComponent(fileName)}`);
-      const data = await res.json();
-      if (data.ok && data.skill) {
-        setActiveDoc(data.skill);
-        setDraftContent(data.skill.content);
-      } else {
-        setStatusMsg({ type: "error", text: data.message ?? "读取文档失败" });
+  const loadDoc = React.useCallback(
+    async (fileName: string) => {
+      const seq = ++loadDocSeqRef.current;
+      setSelectedName(fileName);
+      setLoadingDoc(true);
+      setStatusMsg(null);
+      try {
+        const res = await fetch(
+          `/api/skills/${encodeURIComponent(fileName)}?branch=${encodeURIComponent(activeBranch)}`,
+        );
+        const data = await res.json();
+        if (seq !== loadDocSeqRef.current) return;
+        if (res.status === 401) {
+          onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+          return;
+        }
+        if (data.ok && data.skill) {
+          setActiveDoc(data.skill);
+          setDraftContent(data.skill.content);
+        } else {
+          setStatusMsg({ type: "error", text: data.message ?? "读取文档失败" });
+        }
+      } catch {
+        if (seq !== loadDocSeqRef.current) return;
+        setStatusMsg({ type: "error", text: "读取文档失败" });
+      } finally {
+        if (seq === loadDocSeqRef.current) {
+          setLoadingDoc(false);
+        }
       }
-    } catch {
-      setStatusMsg({ type: "error", text: "读取文档失败" });
-    } finally {
-      setLoadingDoc(false);
-    }
-  }, []);
+    },
+    [activeBranch, onAuthInvalidated],
+  );
 
   React.useEffect(() => {
     if (!open) return;
+    const currentSkills = skillsRef.current;
     if (initialSelectName) {
-      const target = skills.find(
+      const target = currentSkills.find(
         (s) => s.fileName === initialSelectName || s.name === initialSelectName,
       );
       if (target) {
@@ -95,16 +132,28 @@ export function SkillLibrarySheet({
         return;
       }
     }
-    if (!selectedName && skills.length > 0) {
-      void loadDoc(skills[0].fileName);
+    const curSelected = selectedNameRef.current;
+    const stillExists = curSelected
+      ? currentSkills.find((s) => s.fileName === curSelected)
+      : null;
+    if (stillExists) {
+      void loadDoc(stillExists.fileName);
+    } else if (currentSkills.length > 0) {
+      void loadDoc(currentSkills[0].fileName);
+    } else {
+      setSelectedName(null);
+      setActiveDoc(null);
+      setDraftContent("");
     }
-  }, [open, initialSelectName, skills, selectedName, loadDoc]);
+  }, [open, branchVersionKey, initialSelectName, loadDoc]);
 
   const uploadFiles = async (files: File[], overwrite = false) => {
     if (files.length === 0) return;
     setStatusMsg(null);
+    await onBeforeSkillMutation?.();
     const formData = new FormData();
     formData.set("overwrite", String(overwrite));
+    formData.set("branchName", activeBranch);
     for (const file of files) {
       formData.append("files", file);
     }
@@ -112,11 +161,15 @@ export function SkillLibrarySheet({
     try {
       const res = await fetch("/api/skills", { method: "POST", body: formData });
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "上传失败" });
         return;
       }
-      onSkillsChanged(data.skills);
+      onSkillsChanged(data.skills, data.branchView);
 
       if (Array.isArray(data.conflicts) && data.conflicts.length > 0 && !overwrite) {
         const conflictFiles = files.filter((f) => data.conflicts.includes(f.name));
@@ -147,6 +200,7 @@ export function SkillLibrarySheet({
     setCreating(true);
     setStatusMsg(null);
     try {
+      await onBeforeSkillMutation?.();
       const res = await fetch("/api/skills", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -154,15 +208,20 @@ export function SkillLibrarySheet({
           name: trimmed,
           content: `# ${trimmed.replace(/\.md$/i, "")} Skill 规范\n\n## 1. 适用边界\n\n## 2. 可选工具\n\n## 3. 卡片与播报规范\n`,
           overwrite: false,
+          branchName: activeBranch,
         }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "创建失败" });
         return;
       }
       setNewName("");
-      onSkillsChanged(data.skills);
+      onSkillsChanged(data.skills, data.branchView);
       if (data.skill?.fileName) {
         void loadDoc(data.skill.fileName);
       }
@@ -177,21 +236,26 @@ export function SkillLibrarySheet({
     setSaving(true);
     setStatusMsg(null);
     try {
+      await onBeforeSkillMutation?.();
       const res = await fetch(
-        `/api/skills/${encodeURIComponent(activeDoc.fileName)}`,
+        `/api/skills/${encodeURIComponent(activeDoc.fileName)}?branch=${encodeURIComponent(activeBranch)}`,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: draftContent }),
+          body: JSON.stringify({ content: draftContent, branchName: activeBranch }),
         },
       );
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "保存失败" });
         return;
       }
       setActiveDoc(data.skill);
-      onSkillsChanged(data.skills);
+      onSkillsChanged(data.skills, data.branchView);
       setStatusMsg({ type: "success", text: `已保存 ${activeDoc.fileName}` });
     } finally {
       setSaving(false);
@@ -200,14 +264,19 @@ export function SkillLibrarySheet({
 
   const handleDeleteDoc = async () => {
     if (!activeDoc) return;
+    await onBeforeSkillMutation?.();
     const res = await fetch(
-      `/api/skills/${encodeURIComponent(activeDoc.fileName)}`,
+      `/api/skills/${encodeURIComponent(activeDoc.fileName)}?branch=${encodeURIComponent(activeBranch)}`,
       { method: "DELETE" },
     );
     const data = await res.json();
+    if (res.status === 401) {
+      onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+      return;
+    }
     if (data.ok) {
       const nextSkills = data.skills as SkillMeta[];
-      onSkillsChanged(nextSkills);
+      onSkillsChanged(nextSkills, data.branchView);
       setActiveDoc(null);
       setSelectedName(null);
       setDraftContent("");
@@ -244,7 +313,25 @@ export function SkillLibrarySheet({
         </SheetHeader>
 
         <div className="flex flex-1 flex-col overflow-hidden">
+          {readOnlyMain && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-50/70 px-6 py-2.5 text-xs text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+              <span>当前正在浏览受保护主干分支 main（Skill 文档只读）。</span>
+              {onRequestNewBranch && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={onRequestNewBranch}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  去新建开发分支
+                </Button>
+              )}
+            </div>
+          )}
+
           {/* 批量上传与新建栏 */}
+          {!readOnlyMain && (
           <div className="space-y-3 border-b border-border px-6 py-4">
             <div
               onDragOver={(e) => {
@@ -351,6 +438,7 @@ export function SkillLibrarySheet({
               </div>
             )}
           </div>
+          )}
 
           {/* 左侧目录 + 右侧 Markdown 编辑器 */}
           {skills.length === 0 ? (
@@ -415,6 +503,8 @@ export function SkillLibrarySheet({
                           <Download className="h-3.5 w-3.5" />
                           下载
                         </Button>
+                        {!readOnlyMain && (
+                        <>
                         <AlertDialog>
                           <AlertDialogTrigger asChild>
                             <Button
@@ -431,7 +521,7 @@ export function SkillLibrarySheet({
                             <AlertDialogHeader>
                               <AlertDialogTitle>删除 {activeDoc.fileName}？</AlertDialogTitle>
                               <AlertDialogDescription>
-                                删除后将从本地 data/skills 目录永久移除，Stage 2 将无法再自动匹配该决策域文档。
+                                删除后将从当前分支移除该 Skill 文档，Stage 2 将无法再自动匹配该决策域文档。
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
@@ -455,14 +545,17 @@ export function SkillLibrarySheet({
                           <Save className="h-3.5 w-3.5" />
                           {saving ? "保存中…" : "保存"}
                         </Button>
+                        </>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex-1 overflow-auto">
                       <CodeEditor
                         value={draftContent}
-                        onChange={setDraftContent}
+                        onChange={(val) => !readOnlyMain && setDraftContent(val)}
                         language="markdown"
+                        readOnly={readOnlyMain}
                         minHeight="360px"
                         maxHeight="520px"
                         ariaLabel={`编辑 ${activeDoc.fileName}`}

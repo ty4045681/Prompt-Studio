@@ -6,10 +6,13 @@ import {
   Check,
   Eye,
   EyeOff,
+  Loader2,
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
+  UploadCloud,
   X,
 } from "lucide-react";
 import { isProviderReady, type RemoteModelsMap } from "@/components/studio/types";
@@ -24,6 +27,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { buildProviderSavePayload } from "@/lib/collab-ui-helpers";
+import type { ProviderSecretUpdateInput } from "@/modules/workspace-sync/domain/models";
 import { cn } from "@/lib/utils";
 import type {
   ProviderId,
@@ -39,7 +44,12 @@ interface ProviderConfigSheetProps {
   providers: ProviderPublicInfo[];
   overrides: ProviderUserOverridesMap;
   remoteModels: RemoteModelsMap;
-  onSaveOverrides: (next: ProviderUserOverridesMap) => void;
+  hasLegacyLocalOverrides?: boolean;
+  onImportLegacyOverrides?: () => Promise<void>;
+  onSaveProviderConfigs: (
+    payload: Partial<Record<ProviderId, ProviderSecretUpdateInput>>,
+    nextOverrides: ProviderUserOverridesMap,
+  ) => Promise<{ ok: boolean; message?: string }>;
   onFetchModels: (providerId: ProviderId, overridesSnapshot?: ProviderUserOverridesMap) => void;
   onFetchAllReadyModels: () => void;
 }
@@ -50,11 +60,16 @@ export function ProviderConfigSheet({
   providers,
   overrides,
   remoteModels,
-  onSaveOverrides,
+  hasLegacyLocalOverrides,
+  onImportLegacyOverrides,
+  onSaveProviderConfigs,
   onFetchModels,
   onFetchAllReadyModels,
 }: ProviderConfigSheetProps) {
   const [draft, setDraft] = React.useState<ProviderUserOverridesMap>(overrides);
+  const [clearedKeyProviders, setClearedKeyProviders] = React.useState<
+    Partial<Record<ProviderId, boolean>>
+  >({});
   const [visibleKeys, setVisibleKeys] = React.useState<Record<string, boolean>>({});
   const [newModelInputs, setNewModelInputs] = React.useState<Record<string, string>>(
     {},
@@ -66,122 +81,241 @@ export function ProviderConfigSheet({
   const [validationErrors, setValidationErrors] = React.useState<
     Record<string, string>
   >({});
-  const dirtyCredentialsRef = React.useRef<Record<string, boolean>>({});
+  const [saving, setSaving] = React.useState(false);
+  const [saveFeedback, setSaveFeedback] = React.useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const wasOpenRef = React.useRef(false);
+  const dirtyRef = React.useRef(false);
+  const draftRef = React.useRef<ProviderUserOverridesMap>(overrides);
+  const clearedRef = React.useRef<Partial<Record<ProviderId, boolean>>>({});
+  const persistQueueRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
+
+  const setDraftSynced = (
+    updater:
+      | ProviderUserOverridesMap
+      | ((prev: ProviderUserOverridesMap) => ProviderUserOverridesMap),
+  ) => {
+    const next =
+      typeof updater === "function" ? updater(draftRef.current) : updater;
+    draftRef.current = next;
+    setDraft(next);
+    return next;
+  };
+
+  const setClearedSynced = (
+    updater:
+      | Partial<Record<ProviderId, boolean>>
+      | ((
+          prev: Partial<Record<ProviderId, boolean>>,
+        ) => Partial<Record<ProviderId, boolean>>),
+  ) => {
+    const next =
+      typeof updater === "function" ? updater(clearedRef.current) : updater;
+    clearedRef.current = next;
+    setClearedKeyProviders(next);
+    return next;
+  };
 
   React.useEffect(() => {
-    if (open) {
-      setDraft(overrides);
+    if (open && !wasOpenRef.current) {
+      setDraftSynced(overrides);
+      setClearedSynced({});
       setValidationErrors({});
-      dirtyCredentialsRef.current = {};
+      setSaveFeedback(null);
+      dirtyRef.current = false;
     }
+    wasOpenRef.current = open;
   }, [open, overrides]);
 
   const anyLoading = providers.some((p) => remoteModels[p.id]?.loading);
 
-  const updateField = (
-    providerId: ProviderId,
-    patch: { apiKey?: string; baseUrl?: string },
-  ) => {
-    dirtyCredentialsRef.current[providerId] = true;
-    setDraft((prev) => {
-      const current = prev[providerId] ?? { customModels: [] };
-      const updated = { ...current, ...patch };
-      const nextMap = { ...prev, [providerId]: updated };
-      // Validate custom baseUrl security rule before persisting
-      const hasBase = Boolean(updated.baseUrl?.trim());
-      const hasKey = Boolean(updated.apiKey?.trim());
-      if (hasBase && !hasKey) {
-        setValidationErrors((errs) => ({
-          ...errs,
-          [providerId]: "自定义 Base URL 必须同时填写个人 API Key",
-        }));
-        return nextMap;
-      }
-      setValidationErrors((errs) => {
-        const copy = { ...errs };
-        delete copy[providerId];
-        return copy;
+  const executePersist = async (
+    nextMap: ProviderUserOverridesMap,
+    nextCleared: Partial<Record<ProviderId, boolean>>,
+  ): Promise<boolean> => {
+    setSaving(true);
+    setSaveFeedback(null);
+    try {
+      const payload = buildProviderSavePayload({
+        providers,
+        draft: nextMap,
+        clearedKeyProviders: nextCleared,
       });
-      onSaveOverrides(nextMap);
-      return nextMap;
-    });
-  };
-
-  const handleFieldBlur = (provider: ProviderPublicInfo) => {
-    if (!dirtyCredentialsRef.current[provider.id]) return;
-    dirtyCredentialsRef.current[provider.id] = false;
-    if (validationErrors[provider.id]) return;
-    if (isProviderReady(provider, draft)) {
-      onFetchModels(provider.id, draft);
+      const res = await onSaveProviderConfigs(payload, nextMap);
+      if (!res.ok) {
+        setSaveFeedback({ type: "error", text: res.message ?? "保存渠道配置失败" });
+      } else {
+        dirtyRef.current = false;
+        setDraftSynced((prev) => {
+          const updated: ProviderUserOverridesMap = { ...prev };
+          for (const [pid, submittedCfg] of Object.entries(nextMap)) {
+            const k = pid as ProviderId;
+            const liveCfg = updated[k];
+            if (!liveCfg || !submittedCfg) continue;
+            if ((liveCfg.apiKey ?? "") === (submittedCfg.apiKey ?? "")) {
+              const copy = { ...liveCfg };
+              delete copy.apiKey;
+              updated[k] = copy;
+            }
+          }
+          return updated;
+        });
+        setClearedSynced((prev) => {
+          const remaining: Partial<Record<ProviderId, boolean>> = {};
+          for (const [pid, flag] of Object.entries(prev)) {
+            if (flag && !nextCleared[pid as ProviderId]) {
+              remaining[pid as ProviderId] = true;
+            }
+          }
+          return remaining;
+        });
+        setSaveFeedback({ type: "success", text: "已加密保存至云端账号" });
+      }
+      return res.ok;
+    } finally {
+      setSaving(false);
     }
   };
 
-  const addCustomModel = (providerId: ProviderId) => {
-    const modelId = (newModelInputs[providerId] ?? "").trim();
+  const persistNow = (): Promise<boolean> => {
+    const nextRun = persistQueueRef.current
+      .catch(() => false)
+      .then(() => executePersist(draftRef.current, clearedRef.current));
+    persistQueueRef.current = nextRun;
+    return nextRun;
+  };
+
+  const validateProvider = (
+    provider: ProviderPublicInfo,
+    nextMap: ProviderUserOverridesMap,
+    nextCleared: Partial<Record<ProviderId, boolean>>,
+  ): boolean => {
+    const cfg = nextMap[provider.id] ?? { customModels: [] };
+    const hasBase = Boolean(cfg.baseUrl?.trim());
+    const hasNewKey = Boolean(cfg.apiKey?.trim());
+    const keepsOldKey =
+      Boolean(provider.hasUserKey) && !nextCleared[provider.id] && !hasNewKey;
+    if (hasBase && !hasNewKey && !keepsOldKey) {
+      setValidationErrors((errs) => ({
+        ...errs,
+        [provider.id]: "自定义 Base URL 必须同时填写个人 API Key",
+      }));
+      return false;
+    }
+    setValidationErrors((errs) => {
+      const copy = { ...errs };
+      delete copy[provider.id];
+      return copy;
+    });
+    return true;
+  };
+
+  const updateField = (
+    provider: ProviderPublicInfo,
+    patch: { apiKey?: string; baseUrl?: string },
+  ) => {
+    dirtyRef.current = true;
+    const nextCleared =
+      patch.apiKey !== undefined && patch.apiKey.trim().length > 0
+        ? setClearedSynced((prev) => ({ ...prev, [provider.id]: false }))
+        : clearedRef.current;
+
+    setDraftSynced((prev) => {
+      const current = prev[provider.id] ?? { customModels: [] };
+      const updated = { ...current, ...patch };
+      const nextMap = { ...prev, [provider.id]: updated };
+      validateProvider(provider, nextMap, nextCleared);
+      return nextMap;
+    });
+  };
+
+  const handleFieldBlur = async (provider: ProviderPublicInfo) => {
+    if (!dirtyRef.current) return;
+    if (!validateProvider(provider, draftRef.current, clearedRef.current)) return;
+    const ok = await persistNow();
+    if (ok && isProviderReady(provider, draftRef.current, clearedRef.current)) {
+      onFetchModels(provider.id, draftRef.current);
+    }
+  };
+
+  const addCustomModel = async (provider: ProviderPublicInfo) => {
+    const modelId = (newModelInputs[provider.id] ?? "").trim();
     if (!modelId) return;
-    setDraft((prev) => {
-      const current = prev[providerId] ?? { customModels: [] };
-      if (current.customModels.includes(modelId)) return prev;
-      const nextMap = {
+    const current = draftRef.current[provider.id] ?? { customModels: [] };
+    if (current.customModels.includes(modelId)) {
+      setNewModelInputs((prev) => ({ ...prev, [provider.id]: "" }));
+      return;
+    }
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
         ...prev,
-        [providerId]: {
-          ...current,
-          customModels: [...current.customModels, modelId],
+        [provider.id]: {
+          ...cur,
+          customModels: cur.customModels.includes(modelId)
+            ? cur.customModels
+            : [...cur.customModels, modelId],
         },
       };
-      onSaveOverrides(nextMap);
-      return nextMap;
     });
-    setNewModelInputs((prev) => ({ ...prev, [providerId]: "" }));
+    setNewModelInputs((prev) => ({ ...prev, [provider.id]: "" }));
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
   };
 
-  const removeCustomModel = (providerId: ProviderId, modelId: string) => {
-    setDraft((prev) => {
-      const current = prev[providerId] ?? { customModels: [] };
-      const nextMap = {
+  const removeCustomModel = async (provider: ProviderPublicInfo, modelId: string) => {
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
         ...prev,
-        [providerId]: {
-          ...current,
-          customModels: current.customModels.filter((m) => m !== modelId),
+        [provider.id]: {
+          ...cur,
+          customModels: cur.customModels.filter((m) => m !== modelId),
         },
       };
-      onSaveOverrides(nextMap);
-      return nextMap;
     });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
   };
 
-  const toggleModelFromRemote = (providerId: ProviderId, modelId: string) => {
-    setDraft((prev) => {
-      const current = prev[providerId] ?? { customModels: [] };
-      const exists = current.customModels.includes(modelId);
+  const toggleModelFromRemote = async (provider: ProviderPublicInfo, modelId: string) => {
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      const exists = cur.customModels.includes(modelId);
       const nextModels = exists
-        ? current.customModels.filter((m) => m !== modelId)
-        : [...current.customModels, modelId];
-      const nextMap = {
+        ? cur.customModels.filter((m) => m !== modelId)
+        : [...cur.customModels, modelId];
+      return {
         ...prev,
-        [providerId]: {
-          ...current,
+        [provider.id]: {
+          ...cur,
           customModels: nextModels,
         },
       };
-      onSaveOverrides(nextMap);
-      return nextMap;
     });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
   };
 
-  const clearProviderOverride = (providerId: ProviderId) => {
-    dirtyCredentialsRef.current[providerId] = false;
-    setDraft((prev) => {
+  const clearProviderOverride = async (provider: ProviderPublicInfo) => {
+    setClearedSynced((prev) => ({ ...prev, [provider.id]: true }));
+    setDraftSynced((prev) => {
       const nextMap = { ...prev };
-      delete nextMap[providerId];
-      onSaveOverrides(nextMap);
+      delete nextMap[provider.id];
       return nextMap;
     });
     setValidationErrors((errs) => {
       const copy = { ...errs };
-      delete copy[providerId];
+      delete copy[provider.id];
       return copy;
     });
+    await persistNow();
   };
 
   return (
@@ -189,25 +323,69 @@ export function ProviderConfigSheet({
       <SheetContent className="max-w-2xl p-0">
         <SheetHeader className="flex-row items-center justify-between gap-3">
           <SheetTitle>模型与 API Key 配置</SheetTitle>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={anyLoading}
-            onClick={onFetchAllReadyModels}
-            className="h-8 gap-1.5 px-2.5 text-xs"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", anyLoading && "animate-spin")} />
-            全部刷新
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={anyLoading}
+              onClick={onFetchAllReadyModels}
+              className="h-8 gap-1.5 px-2.5 text-xs"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", anyLoading && "animate-spin")} />
+              全部刷新
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving || Object.keys(validationErrors).length > 0}
+              onClick={() => void persistNow()}
+              className="h-8 gap-1.5 px-3 text-xs"
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              保存配置
+            </Button>
+          </div>
         </SheetHeader>
 
         <ScrollArea className="flex-1 px-6 py-4">
           <div className="space-y-4 pb-8">
+            {hasLegacyLocalOverrides && onImportLegacyOverrides && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-300 bg-blue-50 px-4 py-2.5 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+                <span>检测到当前浏览器保存过旧版单机 Key，可一键加密同步到云端账号：</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void onImportLegacyOverrides()}
+                  className="h-7 gap-1 px-2.5 text-xs"
+                >
+                  <UploadCloud className="h-3.5 w-3.5" />
+                  导入到当前账号
+                </Button>
+              </div>
+            )}
+
+            {saveFeedback && (
+              <div
+                className={
+                  saveFeedback.type === "error"
+                    ? "rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/70 dark:text-rose-200"
+                    : "rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200"
+                }
+              >
+                {saveFeedback.text}
+              </div>
+            )}
+
             {providers.map((provider) => {
               const cfg = draft[provider.id] ?? { customModels: [] };
-              const ready = isProviderReady(provider, draft);
-              const usingUserKey = Boolean(cfg.apiKey?.trim());
+              const ready = isProviderReady(provider, draft, clearedKeyProviders);
+              const hasServerKey = Boolean(provider.hasUserKey) && !clearedKeyProviders[provider.id];
+              const usingUserKey = Boolean(cfg.apiKey?.trim()) || hasServerKey;
               const errorMsg = validationErrors[provider.id];
               const isVisible = Boolean(visibleKeys[provider.id]);
               const remoteState = remoteModels[provider.id];
@@ -241,7 +419,9 @@ export function ProviderConfigSheet({
                         {provider.name}
                       </span>
                       {usingUserKey ? (
-                        <Badge variant="info">使用个人 Key</Badge>
+                        <Badge variant="info">
+                          已托管个人 Key{hasServerKey && provider.keyMask ? ` (${provider.keyMask})` : ""}
+                        </Badge>
                       ) : provider.hasDefaultKey ? (
                         <Badge variant="success">默认 Key 已配置</Badge>
                       ) : (
@@ -249,36 +429,40 @@ export function ProviderConfigSheet({
                       )}
                     </div>
 
-                    {(cfg.apiKey || cfg.baseUrl || cfg.customModels.length > 0) && (
+                    {(usingUserKey || cfg.baseUrl || cfg.customModels.length > 0) && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => clearProviderOverride(provider.id)}
+                        onClick={() => void clearProviderOverride(provider)}
                         className="h-7 gap-1 px-2 text-xs text-muted-foreground"
                       >
                         <RotateCcw className="h-3 w-3" />
-                        恢复默认
+                        清除个人配置
                       </Button>
                     )}
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label htmlFor={`key-${provider.id}`}>个人 API Key</Label>
+                      <Label htmlFor={`key-${provider.id}`}>
+                        个人 API Key（只写加密托管）
+                      </Label>
                       <div className="relative">
                         <Input
                           id={`key-${provider.id}`}
                           type={isVisible ? "text" : "password"}
                           value={cfg.apiKey ?? ""}
                           onChange={(e) =>
-                            updateField(provider.id, { apiKey: e.target.value })
+                            updateField(provider, { apiKey: e.target.value })
                           }
-                          onBlur={() => handleFieldBlur(provider)}
+                          onBlur={() => void handleFieldBlur(provider)}
                           placeholder={
-                            provider.hasDefaultKey
-                              ? "留空使用服务端默认 Key"
-                              : "输入该渠道 API Key"
+                            hasServerKey
+                              ? `已加密保存 (${provider.keyMask})，留空保持不变`
+                              : provider.hasDefaultKey
+                                ? "留空使用服务端默认 Key"
+                                : "输入该渠道 API Key"
                           }
                           className="pr-9 font-mono text-xs"
                         />
@@ -309,9 +493,9 @@ export function ProviderConfigSheet({
                         type="url"
                         value={cfg.baseUrl ?? ""}
                         onChange={(e) =>
-                          updateField(provider.id, { baseUrl: e.target.value })
+                          updateField(provider, { baseUrl: e.target.value })
                         }
-                        onBlur={() => handleFieldBlur(provider)}
+                        onBlur={() => void handleFieldBlur(provider)}
                         placeholder={provider.defaultBaseUrl}
                         className="font-mono text-xs"
                       />
@@ -383,7 +567,7 @@ export function ProviderConfigSheet({
                             <button
                               type="button"
                               aria-label={`移除模型 ${m}`}
-                              onClick={() => removeCustomModel(provider.id, m)}
+                              onClick={() => void removeCustomModel(provider, m)}
                               className="cursor-pointer rounded-full hover:bg-black/10 dark:hover:bg-white/10"
                             >
                               <X className="h-3 w-3" />
@@ -428,7 +612,7 @@ export function ProviderConfigSheet({
                                     : "点击添加到已选模型"
                                 }
                                 onClick={() =>
-                                  toggleModelFromRemote(provider.id, m)
+                                  void toggleModelFromRemote(provider, m)
                                 }
                                 className={cn(
                                   "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -481,7 +665,7 @@ export function ProviderConfigSheet({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
-                            addCustomModel(provider.id);
+                            void addCustomModel(provider);
                           }
                         }}
                         placeholder="新增模型 ID"
@@ -491,7 +675,7 @@ export function ProviderConfigSheet({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => addCustomModel(provider.id)}
+                        onClick={() => void addCustomModel(provider)}
                         className="h-8 shrink-0 gap-1 text-xs"
                       >
                         <Plus className="h-3.5 w-3.5" />
