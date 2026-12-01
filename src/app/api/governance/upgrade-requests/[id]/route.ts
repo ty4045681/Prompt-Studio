@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
@@ -16,21 +16,29 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const ctx = requireRequestContext(request, {
-      touchActivity: true,
-      requireRole: "main_maintainer",
-    });
+    assertHasSessionCookie(request);
     const { id } = await context.params;
+    let requestId: string;
+    try {
+      requestId = decodeURIComponent(id);
+    } catch {
+      return apiError(400, "VALIDATION_ERROR", "申请 ID 编码无效");
+    }
     const body = await parseJsonBody(request);
     const parsed = ReviewUpgradeSchema.safeParse(body);
     if (!parsed.success) {
       return apiError(400, "VALIDATION_ERROR", "审批参数无效");
     }
+    const ctx = requireRequestContext(request, {
+      touchActivity: true,
+      requireRole: "main_maintainer",
+    });
 
     const container = getAppContainer();
     const req = container.governance.reviewUpgradeRequest({
       reviewerUserId: ctx.userId,
-      requestId: decodeURIComponent(id),
+      sessionId: ctx.sessionId,
+      requestId,
       decision: parsed.data.decision,
       reviewNote: parsed.data.reviewNote,
     });

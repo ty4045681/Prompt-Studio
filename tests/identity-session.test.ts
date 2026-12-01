@@ -203,6 +203,28 @@ describe("identity-session", () => {
         expect(err).toBeInstanceOf(AppError);
         expect((err as AppError).code).toBe("SESSION_EXPIRED");
       }
+
+      // I3: HTTP-triggered expiry emits SessionExpiredEvent + domain_events row; logout returns sessionId
+      const loginExp = svc.login({ username: "bob", now: new Date("2026-12-01T12:00:00.000Z") });
+      const beforeExpCount = expiredEvents.length;
+      try {
+        svc.authenticateToken(loginExp.rawToken, {
+          touchActivity: false,
+          now: new Date("2026-12-01T14:00:00.000Z"),
+        });
+        expect.unreachable("should throw SESSION_EXPIRED");
+      } catch (err) {
+        expect((err as AppError).code).toBe("SESSION_EXPIRED");
+      }
+      expect(expiredEvents.length).toBe(beforeExpCount + 1);
+      const evtRows = db
+        .prepare("SELECT COUNT(*) AS cnt FROM domain_events WHERE target_session_id = ? AND event_type = 'SessionExpiredEvent'")
+        .get(loginExp.session.id) as { cnt: number };
+      expect(evtRows.cnt).toBe(1);
+
+      const loginOut = svc.login({ username: "charlie" });
+      const loggedOutId = svc.logout(loginOut.rawToken);
+      expect(loggedOutId).toBe(loginOut.session.id);
     } finally {
       db.close();
     }

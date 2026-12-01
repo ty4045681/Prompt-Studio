@@ -25,7 +25,11 @@ export interface SyncOutboxStatus {
 export interface SyncOutboxOptions<T> {
   initialRevision: number;
   debounceMs?: number;
-  sender: (args: { expectedRevision: number; payload: T }) => Promise<SyncSendResult>;
+  sender: (args: {
+    expectedRevision: number;
+    payload: T;
+    signal?: AbortSignal;
+  }) => Promise<SyncSendResult>;
   onStatusChange?: (status: SyncOutboxStatus) => void;
   onAuthInvalidated?: (
     errorCode: "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED",
@@ -33,6 +37,13 @@ export interface SyncOutboxOptions<T> {
     detail?: Record<string, unknown>,
   ) => void;
 }
+
+const NON_RETRYABLE_SYNC_ERRORS = new Set([
+  "PROTECTED_BRANCH",
+  "PAYLOAD_TOO_LARGE",
+  "VALIDATION_ERROR",
+  "BRANCH_NOT_FOUND",
+]);
 
 export class SyncOutbox<T> {
   private revision: number;
@@ -44,6 +55,8 @@ export class SyncOutbox<T> {
   private pendingPayload: T | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlightPromise: Promise<void> | null = null;
+  private activeAbortController: AbortController | null = null;
+  private epoch = 0;
   private frozen = false;
   private lastError: string | null = null;
   private lastSavedAt: number | null = null;
@@ -71,12 +84,37 @@ export class SyncOutbox<T> {
     this.onStatusChange?.(this.getStatus());
   }
 
+  private invalidateInFlight(): void {
+    this.epoch += 1;
+    if (this.activeAbortController) {
+      try {
+        this.activeAbortController.abort();
+      } catch {
+        // ignore abort error
+      }
+      this.activeAbortController = null;
+    }
+    this.inFlightPromise = null;
+  }
+
+  cancelPending(): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.pendingPayload = null;
+    this.invalidateInFlight();
+    this.lastError = null;
+    this.emitStatus();
+  }
+
   resetRevision(nextRevision: number): void {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
     this.pendingPayload = null;
+    this.invalidateInFlight();
     this.revision = nextRevision;
     this.frozen = false;
     this.lastError = null;
@@ -90,6 +128,7 @@ export class SyncOutbox<T> {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    this.invalidateInFlight();
     this.emitStatus();
   }
 
@@ -141,19 +180,28 @@ export class SyncOutbox<T> {
       return Promise.resolve();
     }
 
+    const runEpoch = this.epoch;
+    let p!: Promise<void>;
+
     const loop = async () => {
-      while (!this.frozen && this.pendingPayload !== null) {
+      while (runEpoch === this.epoch && !this.frozen && this.pendingPayload !== null) {
         const nextPayload = this.pendingPayload;
         this.pendingPayload = null;
         this.emitStatus();
 
         let retriedConflict = false;
-        while (true) {
+        while (runEpoch === this.epoch && !this.frozen) {
+          const controller = new AbortController();
+          this.activeAbortController = controller;
           try {
             const res = await this.sender({
               expectedRevision: this.revision,
               payload: nextPayload,
+              signal: controller.signal,
             });
+            if (runEpoch !== this.epoch || this.frozen) {
+              return;
+            }
             if (res.ok) {
               this.revision = res.revision;
               this.lastError = null;
@@ -183,17 +231,33 @@ export class SyncOutbox<T> {
               continue;
             }
             this.lastError = res.message;
-            break;
+            if (!NON_RETRYABLE_SYNC_ERRORS.has(res.errorCode)) {
+              if (this.pendingPayload === null && runEpoch === this.epoch) {
+                this.pendingPayload = nextPayload;
+              }
+            }
+            return;
           } catch (err) {
+            if (runEpoch !== this.epoch || this.frozen) {
+              return;
+            }
             this.lastError = err instanceof Error ? err.message : "同步失败";
-            break;
+            if (this.pendingPayload === null) {
+              this.pendingPayload = nextPayload;
+            }
+            return;
           }
         }
       }
     };
 
-    const p = loop().finally(() => {
-      this.inFlightPromise = null;
+    p = loop().finally(() => {
+      if (this.inFlightPromise === p) {
+        this.inFlightPromise = null;
+      }
+      if (runEpoch === this.epoch) {
+        this.activeAbortController = null;
+      }
       this.emitStatus();
     });
     this.inFlightPromise = p;

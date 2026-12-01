@@ -16,6 +16,14 @@ function resolveTargetBranch(userId: string, explicit?: string | null): string {
   return getAppContainer().workspace.getActiveBranch(userId);
 }
 
+function decodeSkillName(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(
   request: Request,
   context: { params: Promise<{ name: string }> },
@@ -23,7 +31,10 @@ export async function GET(
   try {
     const ctx = requireRequestContext(request, { touchActivity: false });
     const { name } = await context.params;
-    const decoded = decodeURIComponent(name);
+    const decoded = decodeSkillName(name);
+    if (decoded === null) {
+      return apiError(400, "VALIDATION_ERROR", "Skill 文档名称编码无效");
+    }
     const url = new URL(request.url);
     const branchName = resolveTargetBranch(ctx.userId, url.searchParams.get("branch"));
 
@@ -44,7 +55,10 @@ export async function PUT(
   try {
     assertHasSessionCookie(request);
     const { name } = await context.params;
-    const decoded = decodeURIComponent(name);
+    const decoded = decodeSkillName(name);
+    if (decoded === null) {
+      return apiError(400, "VALIDATION_ERROR", "Skill 文档名称编码无效");
+    }
     const url = new URL(request.url);
 
     const body = await parseJsonBody(request);
@@ -64,6 +78,7 @@ export async function PUT(
       branchName,
       decoded,
       parsed.data.content,
+      ctx.sessionId,
     );
     const skills = container.vcs.listSkillsForBranch(ctx.userId, branchName);
     const branchView = container.vcs.getEffectiveBranchView(ctx.userId, branchName);
@@ -80,13 +95,21 @@ export async function DELETE(
   try {
     assertHasSessionCookie(request);
     const { name } = await context.params;
+    const decoded = decodeSkillName(name);
+    if (decoded === null) {
+      return apiError(400, "VALIDATION_ERROR", "Skill 文档名称编码无效");
+    }
     const ctx = requireRequestContext(request, { touchActivity: true });
-    const decoded = decodeURIComponent(name);
     const url = new URL(request.url);
     const branchName = resolveTargetBranch(ctx.userId, url.searchParams.get("branch"));
 
     const container = getAppContainer();
-    const removed = container.vcs.deleteSkillForBranch(ctx.userId, branchName, decoded);
+    const removed = container.vcs.deleteSkillForBranch(
+      ctx.userId,
+      branchName,
+      decoded,
+      ctx.sessionId,
+    );
     if (!removed) {
       return apiError(404, "SKILL_NOT_FOUND", `未找到 Skill 文档：${decoded}`);
     }

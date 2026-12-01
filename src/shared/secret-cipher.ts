@@ -54,13 +54,27 @@ export function resolveAppSecretKey(options?: {
 
   fs.mkdirSync(path.dirname(secretFilePath), { recursive: true });
   const generated = crypto.randomBytes(32).toString("hex");
-  fs.writeFileSync(secretFilePath, `${generated}\n`, { encoding: "utf8", mode: 0o600 });
   try {
-    fs.chmodSync(secretFilePath, 0o600);
-  } catch {
-    // ignore chmod failures on filesystems that don't support POSIX modes
+    fs.writeFileSync(secretFilePath, `${generated}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    try {
+      fs.chmodSync(secretFilePath, 0o600);
+    } catch {
+      // ignore chmod failures on filesystems that don't support POSIX modes
+    }
+    return generated;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      const existing = fs.readFileSync(secretFilePath, "utf8").trim();
+      if (existing.length >= 16) {
+        return existing;
+      }
+    }
+    throw err;
   }
-  return generated;
 }
 
 export class Aes256GcmCipher implements SecretCipher {

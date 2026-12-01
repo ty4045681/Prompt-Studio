@@ -1,20 +1,26 @@
 import { NextResponse } from "next/server";
-import { handleRouteError } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { apiError, handleRouteError } from "@/lib/server/api-response";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     let seq: number | undefined;
     try {
-      const body = (await request.json()) as { seq?: number };
-      if (typeof body?.seq === "number") seq = body.seq;
+      const body = (await request.json()) as { seq?: unknown };
+      if (body?.seq !== undefined) {
+        if (typeof body.seq !== "number" || !Number.isSafeInteger(body.seq) || body.seq < 0) {
+          return apiError(400, "VALIDATION_ERROR", "无效的通知序号");
+        }
+        seq = body.seq;
+      }
     } catch {
       // empty body allowed
     }
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const cursor = getAppContainer().notifications.ackSeen(ctx.userId, seq);
     return NextResponse.json({ ok: true, cursor });
   } catch (err) {

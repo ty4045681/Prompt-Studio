@@ -134,7 +134,7 @@ export function createAppContainer(options?: CreateAppContainerOptions): AppCont
   const workspaceRepo = new SqliteWorkspaceRepository(db);
   const workspace = new WorkspaceService(workspaceRepo, vcs, uow, cipher);
 
-  const experiments = new SqliteExperimentRepository(db);
+  const experiments = new SqliteExperimentRepository(db, uow);
 
   const provisionUserInTx = ({ user, nowIso }: LoginProvisionContext) => {
     const existingWs = workspaceRepo.getWorkspaceStateRow(user.id);

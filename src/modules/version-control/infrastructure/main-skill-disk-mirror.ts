@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -30,9 +31,19 @@ export class MainSkillDiskMirror {
         continue;
       }
       const finalPath = path.join(this.targetDir, fileName);
-      const tmpPath = path.join(this.targetDir, `.${fileName}.${process.pid}.${Date.now()}.tmp`);
-      fs.writeFileSync(tmpPath, content, "utf8");
-      fs.renameSync(tmpPath, finalPath);
+      const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
+      const tmpPath = path.join(this.targetDir, `.${fileName}.${suffix}.tmp`);
+      try {
+        fs.writeFileSync(tmpPath, content, "utf8");
+        fs.renameSync(tmpPath, finalPath);
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+        throw err;
+      }
     }
 
     for (const entry of fs.readdirSync(this.targetDir, { withFileTypes: true })) {

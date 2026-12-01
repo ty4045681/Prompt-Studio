@@ -46,7 +46,7 @@ export class GovernanceService {
     };
   }
 
-  submitUpgradeRequest(params: { userId: string; reason: string }): RoleUpgradeRequest {
+  submitUpgradeRequest(params: { userId: string; sessionId?: string; reason: string }): RoleUpgradeRequest {
     const reason = params.reason.trim();
     if (!reason || reason.length < 2 || reason.length > 240) {
       throw new AppError(
@@ -60,6 +60,9 @@ export class GovernanceService {
       const user = this.repo.findUser(params.userId);
       if (!user) {
         throw new AppError("USER_NOT_FOUND", "用户不存在", 404);
+      }
+      if (params.sessionId && user.activeSessionId !== params.sessionId) {
+        throw new AppError("SESSION_EVICTED", "当前设备会话已失效，请重新登录", 401);
       }
       if (user.role === "main_maintainer") {
         throw new AppError(
@@ -100,6 +103,7 @@ export class GovernanceService {
 
   reviewUpgradeRequest(params: {
     reviewerUserId: string;
+    sessionId?: string;
     requestId: string;
     decision: "approved" | "rejected";
     reviewNote?: string;
@@ -108,6 +112,9 @@ export class GovernanceService {
 
     const updated = this.uow.runInWriteTransaction(() => {
       const reviewer = this.repo.findUser(params.reviewerUserId);
+      if (params.sessionId && (!reviewer || reviewer.activeSessionId !== params.sessionId)) {
+        throw new AppError("SESSION_EVICTED", "当前设备会话已失效，请重新登录", 401);
+      }
       if (!reviewer || reviewer.role !== "main_maintainer") {
         throw new AppError(
           "FORBIDDEN_MAIN_ROLE",
@@ -181,7 +188,11 @@ export class GovernanceService {
     });
 
     if (postEvent) {
-      this.eventBus.publish(postEvent);
+      try {
+        this.eventBus.publish(postEvent);
+      } catch (err) {
+        console.error("[GovernanceService] Failed publishing role event:", err);
+      }
     }
 
     return updated;
@@ -189,6 +200,7 @@ export class GovernanceService {
 
   setMemberRole(params: {
     actorUserId: string;
+    sessionId?: string;
     targetUserId: string;
     newRole: UserRole;
     note?: string;
@@ -197,6 +209,9 @@ export class GovernanceService {
 
     const res = this.uow.runInWriteTransaction(() => {
       const actor = this.repo.findUser(params.actorUserId);
+      if (params.sessionId && (!actor || actor.activeSessionId !== params.sessionId)) {
+        throw new AppError("SESSION_EVICTED", "当前设备会话已失效，请重新登录", 401);
+      }
       if (!actor || actor.role !== "main_maintainer") {
         throw new AppError(
           "FORBIDDEN_MAIN_ROLE",
@@ -275,7 +290,11 @@ export class GovernanceService {
     });
 
     if (postEvent) {
-      this.eventBus.publish(postEvent);
+      try {
+        this.eventBus.publish(postEvent);
+      } catch (err) {
+        console.error("[GovernanceService] Failed publishing role event:", err);
+      }
     }
 
     return res;

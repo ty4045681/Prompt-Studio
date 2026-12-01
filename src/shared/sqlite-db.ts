@@ -120,82 +120,93 @@ function getTableColumns(db: DatabaseSyncType, tableName: string): string[] {
 }
 
 function migrateLegacyExperimentsIfNeeded(db: DatabaseSyncType): void {
-  const cols = getTableColumns(db, "comparison_groups");
-  if (cols.length === 0 || cols.includes("id")) {
+  const preCols = getTableColumns(db, "comparison_groups");
+  if (preCols.length === 0 || preCols.includes("id")) {
     return;
   }
 
-  db.exec(`
-    PRAGMA foreign_keys = OFF;
-    BEGIN IMMEDIATE;
+  db.exec("PRAGMA foreign_keys = OFF;");
+  try {
+    const mgr = new SqliteDatabaseManager(db);
+    mgr.runInWriteTransaction(() => {
+      const cols = getTableColumns(db, "comparison_groups");
+      if (cols.length === 0 || cols.includes("id")) {
+        return;
+      }
 
-    CREATE TABLE comparison_groups_v2 (
-      id TEXT PRIMARY KEY,
-      input_hash TEXT NOT NULL,
-      tenant_id TEXT NOT NULL DEFAULT 'default',
-      created_by TEXT NOT NULL DEFAULT 'local',
-      owner_user_id TEXT NOT NULL DEFAULT 'legacy',
-      branch_name TEXT NOT NULL DEFAULT 'main',
-      base_commit_id TEXT,
-      lifecycle_status TEXT NOT NULL DEFAULT 'draft',
-      published_version TEXT,
-      title TEXT NOT NULL,
-      stage1_inputs_json TEXT NOT NULL,
-      stage1_output_json TEXT NOT NULL,
-      stage2_inputs_json TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
+      db.exec(`
+        CREATE TABLE comparison_groups_v2 (
+          id TEXT PRIMARY KEY,
+          input_hash TEXT NOT NULL,
+          tenant_id TEXT NOT NULL DEFAULT 'default',
+          created_by TEXT NOT NULL DEFAULT 'local',
+          owner_user_id TEXT NOT NULL DEFAULT 'legacy',
+          branch_name TEXT NOT NULL DEFAULT 'main',
+          base_commit_id TEXT,
+          lifecycle_status TEXT NOT NULL DEFAULT 'draft',
+          published_version TEXT,
+          title TEXT NOT NULL,
+          stage1_inputs_json TEXT NOT NULL,
+          stage1_output_json TEXT NOT NULL,
+          stage2_inputs_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
 
-    INSERT INTO comparison_groups_v2 (
-      id, input_hash, tenant_id, created_by, owner_user_id, branch_name, base_commit_id,
-      lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
-      stage2_inputs_json, created_at, updated_at
-    )
-    SELECT
-      input_hash, input_hash, tenant_id, created_by, 'legacy', 'main', NULL,
-      lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
-      stage2_inputs_json, created_at, updated_at
-    FROM comparison_groups;
+        INSERT INTO comparison_groups_v2 (
+          id, input_hash, tenant_id, created_by, owner_user_id, branch_name, base_commit_id,
+          lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
+          stage2_inputs_json, created_at, updated_at
+        )
+        SELECT
+          input_hash, input_hash, tenant_id, created_by, 'legacy', 'main', NULL,
+          lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
+          stage2_inputs_json, created_at, updated_at
+        FROM comparison_groups;
 
-    CREATE TABLE experiment_runs_v2 (
-      id TEXT PRIMARY KEY,
-      group_id TEXT NOT NULL,
-      group_hash TEXT NOT NULL,
-      tenant_id TEXT NOT NULL DEFAULT 'default',
-      created_by TEXT NOT NULL DEFAULT 'local',
-      provider_id TEXT NOT NULL,
-      model_id TEXT NOT NULL,
-      temperature REAL NOT NULL,
-      stage1_model TEXT NOT NULL,
-      stage2_output_json TEXT NOT NULL,
-      rendered_prompt_json TEXT NOT NULL,
-      raw_response TEXT NOT NULL,
-      latency_ms INTEGER NOT NULL,
-      usage_json TEXT,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY (group_id) REFERENCES comparison_groups_v2(id) ON DELETE CASCADE
-    );
+        CREATE TABLE experiment_runs_v2 (
+          id TEXT PRIMARY KEY,
+          group_id TEXT NOT NULL,
+          group_hash TEXT NOT NULL,
+          tenant_id TEXT NOT NULL DEFAULT 'default',
+          created_by TEXT NOT NULL DEFAULT 'local',
+          provider_id TEXT NOT NULL,
+          model_id TEXT NOT NULL,
+          temperature REAL NOT NULL,
+          stage1_model TEXT NOT NULL,
+          stage2_output_json TEXT NOT NULL,
+          rendered_prompt_json TEXT NOT NULL,
+          raw_response TEXT NOT NULL,
+          latency_ms INTEGER NOT NULL,
+          usage_json TEXT,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (group_id) REFERENCES comparison_groups_v2(id) ON DELETE CASCADE
+        );
 
-    INSERT INTO experiment_runs_v2 (
-      id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
-      temperature, stage1_model, stage2_output_json, rendered_prompt_json,
-      raw_response, latency_ms, usage_json, created_at
-    )
-    SELECT
-      id, group_hash, group_hash, tenant_id, created_by, provider_id, model_id,
-      temperature, stage1_model, stage2_output_json, rendered_prompt_json,
-      raw_response, latency_ms, usage_json, created_at
-    FROM experiment_runs;
+        INSERT INTO experiment_runs_v2 (
+          id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
+          temperature, stage1_model, stage2_output_json, rendered_prompt_json,
+          raw_response, latency_ms, usage_json, created_at
+        )
+        SELECT
+          id, group_hash, group_hash, tenant_id, created_by, provider_id, model_id,
+          temperature, stage1_model, stage2_output_json, rendered_prompt_json,
+          raw_response, latency_ms, usage_json, created_at
+        FROM experiment_runs;
 
-    DROP TABLE experiment_runs;
-    DROP TABLE comparison_groups;
-    ALTER TABLE comparison_groups_v2 RENAME TO comparison_groups;
-    ALTER TABLE experiment_runs_v2 RENAME TO experiment_runs;
-
-    COMMIT;
-    PRAGMA foreign_keys = ON;
-  `);
+        DROP TABLE experiment_runs;
+        DROP TABLE comparison_groups;
+        ALTER TABLE comparison_groups_v2 RENAME TO comparison_groups;
+        ALTER TABLE experiment_runs_v2 RENAME TO experiment_runs;
+      `);
+    });
+  } finally {
+    try {
+      db.exec("PRAGMA foreign_keys = ON;");
+    } catch {
+      // ignore pragma restore error
+    }
+  }
 }
 
 export function runMigrations(db: DatabaseSyncType): void {
@@ -220,6 +231,10 @@ export function runMigrations(db: DatabaseSyncType): void {
 
     const mgr = new SqliteDatabaseManager(db);
     mgr.runInWriteTransaction(() => {
+      const alreadyApplied = db
+        .prepare("SELECT 1 FROM schema_migrations WHERE version = 1")
+        .get();
+      if (alreadyApplied) return;
       db.exec(`
         CREATE TABLE IF NOT EXISTS users (
           id TEXT PRIMARY KEY,
@@ -437,7 +452,7 @@ export function runMigrations(db: DatabaseSyncType): void {
         CREATE INDEX IF NOT EXISTS idx_domain_events_target
           ON domain_events (target_session_id, id);
 
-        INSERT INTO schema_migrations (version, applied_at)
+        INSERT OR IGNORE INTO schema_migrations (version, applied_at)
         VALUES (1, '${new Date().toISOString()}');
       `);
     });

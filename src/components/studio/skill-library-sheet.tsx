@@ -32,6 +32,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import type { EffectiveBranchView } from "@/modules/version-control/application/vcs-service";
 import type { SkillDocument, SkillMeta } from "@/types/studio";
 
 interface SkillLibrarySheetProps {
@@ -40,7 +41,8 @@ interface SkillLibrarySheetProps {
   skills: SkillMeta[];
   activeBranch?: string;
   branchVersionKey?: string;
-  onSkillsChanged: (nextSkills: SkillMeta[]) => void;
+  onBeforeSkillMutation?: () => Promise<void>;
+  onSkillsChanged: (nextSkills: SkillMeta[], branchView?: EffectiveBranchView) => void;
   initialSelectName?: string | null;
   readOnlyMain?: boolean;
   onRequestNewBranch?: () => void;
@@ -57,6 +59,7 @@ export function SkillLibrarySheet({
   skills,
   activeBranch = "main",
   branchVersionKey = "",
+  onBeforeSkillMutation,
   onSkillsChanged,
   initialSelectName,
   readOnlyMain = false,
@@ -64,7 +67,12 @@ export function SkillLibrarySheet({
   onAuthInvalidated,
 }: SkillLibrarySheetProps) {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const skillsRef = React.useRef(skills);
+  skillsRef.current = skills;
+  const loadDocSeqRef = React.useRef(0);
+  const selectedNameRef = React.useRef<string | null>(null);
   const [selectedName, setSelectedName] = React.useState<string | null>(null);
+  selectedNameRef.current = selectedName;
   const [activeDoc, setActiveDoc] = React.useState<SkillDocument | null>(null);
   const [draftContent, setDraftContent] = React.useState("");
   const [loadingDoc, setLoadingDoc] = React.useState(false);
@@ -80,6 +88,7 @@ export function SkillLibrarySheet({
 
   const loadDoc = React.useCallback(
     async (fileName: string) => {
+      const seq = ++loadDocSeqRef.current;
       setSelectedName(fileName);
       setLoadingDoc(true);
       setStatusMsg(null);
@@ -88,6 +97,7 @@ export function SkillLibrarySheet({
           `/api/skills/${encodeURIComponent(fileName)}?branch=${encodeURIComponent(activeBranch)}`,
         );
         const data = await res.json();
+        if (seq !== loadDocSeqRef.current) return;
         if (res.status === 401) {
           onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
           return;
@@ -99,9 +109,12 @@ export function SkillLibrarySheet({
           setStatusMsg({ type: "error", text: data.message ?? "读取文档失败" });
         }
       } catch {
+        if (seq !== loadDocSeqRef.current) return;
         setStatusMsg({ type: "error", text: "读取文档失败" });
       } finally {
-        setLoadingDoc(false);
+        if (seq === loadDocSeqRef.current) {
+          setLoadingDoc(false);
+        }
       }
     },
     [activeBranch, onAuthInvalidated],
@@ -109,8 +122,9 @@ export function SkillLibrarySheet({
 
   React.useEffect(() => {
     if (!open) return;
+    const currentSkills = skillsRef.current;
     if (initialSelectName) {
-      const target = skills.find(
+      const target = currentSkills.find(
         (s) => s.fileName === initialSelectName || s.name === initialSelectName,
       );
       if (target) {
@@ -118,23 +132,25 @@ export function SkillLibrarySheet({
         return;
       }
     }
-    const stillExists = selectedName
-      ? skills.find((s) => s.fileName === selectedName)
+    const curSelected = selectedNameRef.current;
+    const stillExists = curSelected
+      ? currentSkills.find((s) => s.fileName === curSelected)
       : null;
     if (stillExists) {
       void loadDoc(stillExists.fileName);
-    } else if (skills.length > 0) {
-      void loadDoc(skills[0].fileName);
+    } else if (currentSkills.length > 0) {
+      void loadDoc(currentSkills[0].fileName);
     } else {
       setSelectedName(null);
       setActiveDoc(null);
       setDraftContent("");
     }
-  }, [open, branchVersionKey, initialSelectName, skills, loadDoc]);
+  }, [open, branchVersionKey, initialSelectName, loadDoc]);
 
   const uploadFiles = async (files: File[], overwrite = false) => {
     if (files.length === 0) return;
     setStatusMsg(null);
+    await onBeforeSkillMutation?.();
     const formData = new FormData();
     formData.set("overwrite", String(overwrite));
     formData.set("branchName", activeBranch);
@@ -153,7 +169,7 @@ export function SkillLibrarySheet({
         setStatusMsg({ type: "error", text: data.message ?? "上传失败" });
         return;
       }
-      onSkillsChanged(data.skills);
+      onSkillsChanged(data.skills, data.branchView);
 
       if (Array.isArray(data.conflicts) && data.conflicts.length > 0 && !overwrite) {
         const conflictFiles = files.filter((f) => data.conflicts.includes(f.name));
@@ -184,6 +200,7 @@ export function SkillLibrarySheet({
     setCreating(true);
     setStatusMsg(null);
     try {
+      await onBeforeSkillMutation?.();
       const res = await fetch("/api/skills", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -204,7 +221,7 @@ export function SkillLibrarySheet({
         return;
       }
       setNewName("");
-      onSkillsChanged(data.skills);
+      onSkillsChanged(data.skills, data.branchView);
       if (data.skill?.fileName) {
         void loadDoc(data.skill.fileName);
       }
@@ -219,6 +236,7 @@ export function SkillLibrarySheet({
     setSaving(true);
     setStatusMsg(null);
     try {
+      await onBeforeSkillMutation?.();
       const res = await fetch(
         `/api/skills/${encodeURIComponent(activeDoc.fileName)}?branch=${encodeURIComponent(activeBranch)}`,
         {
@@ -237,7 +255,7 @@ export function SkillLibrarySheet({
         return;
       }
       setActiveDoc(data.skill);
-      onSkillsChanged(data.skills);
+      onSkillsChanged(data.skills, data.branchView);
       setStatusMsg({ type: "success", text: `已保存 ${activeDoc.fileName}` });
     } finally {
       setSaving(false);
@@ -246,6 +264,7 @@ export function SkillLibrarySheet({
 
   const handleDeleteDoc = async () => {
     if (!activeDoc) return;
+    await onBeforeSkillMutation?.();
     const res = await fetch(
       `/api/skills/${encodeURIComponent(activeDoc.fileName)}?branch=${encodeURIComponent(activeBranch)}`,
       { method: "DELETE" },
@@ -257,7 +276,7 @@ export function SkillLibrarySheet({
     }
     if (data.ok) {
       const nextSkills = data.skills as SkillMeta[];
-      onSkillsChanged(nextSkills);
+      onSkillsChanged(nextSkills, data.branchView);
       setActiveDoc(null);
       setSelectedName(null);
       setDraftContent("");

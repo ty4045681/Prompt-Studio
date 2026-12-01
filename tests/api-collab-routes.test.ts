@@ -12,6 +12,7 @@ import { GET as getProviders, PUT as putProviders } from "@/app/api/providers/ro
 import { GET as getSkills, POST as postSkills } from "@/app/api/skills/route";
 import { GET as matchSkill } from "@/app/api/skills/match/route";
 import { POST as postCommit } from "@/app/api/vcs/branch-commit/route";
+import { POST as postDynamicCommit } from "@/app/api/vcs/branches/[name]/commit/route";
 import { POST as postCreateMr } from "@/app/api/vcs/merge-requests/route";
 import { POST as postMergeMr } from "@/app/api/vcs/merge-requests/[id]/merge/route";
 import { POST as postUpgradeReq } from "@/app/api/governance/upgrade-requests/route";
@@ -307,5 +308,28 @@ describe("collaboration API routes", () => {
     expect(badCookieRes.status).toBe(401);
     const badCookieJson = await badCookieRes.json();
     expect(badCookieJson.errorCode).toBe("AUTH_REQUIRED");
+
+    // I1: ack-live rejects invalid seq (NaN / -1) with 400 VALIDATION_ERROR instead of 500
+    const badSeqRes = await postAckLive(
+      makeReq("http://localhost/api/notifications/ack-live", {
+        method: "POST",
+        cookie: bobCookie,
+        body: { seq: -1 },
+      }),
+    );
+    expect(badSeqRes.status).toBe(400);
+
+    // M4: malformed percent-encoding on dynamic branch route returns 400 INVALID_BRANCH_NAME JSON
+    const badBranchRes = await postDynamicCommit(
+      makeReq("http://localhost/api/vcs/branches/%E0%A4%A/commit", {
+        method: "POST",
+        cookie: bobCookie,
+        body: { message: "bad" },
+      }),
+      { params: Promise.resolve({ name: "%E0%A4%A" }) },
+    );
+    expect(badBranchRes.status).toBe(400);
+    const badBranchJson = await badBranchRes.json();
+    expect(badBranchJson.errorCode).toBe("INVALID_BRANCH_NAME");
   });
 });

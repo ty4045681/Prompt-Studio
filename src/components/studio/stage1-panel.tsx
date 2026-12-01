@@ -58,6 +58,8 @@ interface Stage1PanelProps {
   onChangeTemperature: (t: number) => void;
   running: boolean;
   elapsedMs: number;
+  collapsed?: boolean;
+  onToggleCollapsed?: (collapsed: boolean) => void;
   runResult: Stage1RunView | null;
   errorState: {
     errorCode: string;
@@ -90,12 +92,23 @@ export function Stage1Panel({
   onChangeTemperature,
   running,
   elapsedMs,
+  collapsed: controlledCollapsed,
+  onToggleCollapsed,
   runResult,
   errorState,
   onRun,
   onOpenProviders,
 }: Stage1PanelProps) {
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [internalCollapsed, setInternalCollapsed] = React.useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (updater: boolean | ((v: boolean) => boolean)) => {
+    const next = typeof updater === "function" ? updater(collapsed) : updater;
+    if (onToggleCollapsed) {
+      onToggleCollapsed(next);
+    } else {
+      setInternalCollapsed(next);
+    }
+  };
   const [schemaOpen, setSchemaOpen] = React.useState(false);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [rawOpen, setRawOpen] = React.useState(false);

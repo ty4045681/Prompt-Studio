@@ -66,6 +66,7 @@ interface GitCollabSheetProps {
   onSwitchBranch: (branchName: string) => Promise<void>;
   onRefreshWorkspace: () => Promise<void>;
   onBeforeVcsMutation?: () => Promise<void>;
+  onCancelPendingSync?: () => void;
   onRescueConflictBranch?: (fromCommitId: string) => Promise<void>;
   onOpenConflictResolver: (ctx: ConflictContextPayload) => void;
   onAuthInvalidated?: (
@@ -125,6 +126,7 @@ export function GitCollabSheet({
   onSwitchBranch,
   onRefreshWorkspace,
   onBeforeVcsMutation,
+  onCancelPendingSync,
   onRescueConflictBranch,
   onOpenConflictResolver,
   onAuthInvalidated,
@@ -148,6 +150,10 @@ export function GitCollabSheet({
     branchName: string;
   } | null>(null);
   const [branchConflictPrompt, setBranchConflictPrompt] = React.useState(false);
+
+  const historySeqRef = React.useRef(0);
+  const customDiffSeqRef = React.useRef(0);
+  const mrPreviewSeqRef = React.useRef(0);
 
   const [busy, setBusy] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<{
@@ -183,9 +189,11 @@ export function GitCollabSheet({
 
   const loadHistory = React.useCallback(
     async (branch?: string) => {
+      const seq = ++historySeqRef.current;
       const query = branch ? `?branchName=${encodeURIComponent(branch)}` : "";
       const res = await fetch(`/api/vcs/commits${query}`);
       const data = await res.json();
+      if (seq !== historySeqRef.current) return;
       if (handleIf401(res, data)) return;
       if (data.ok && Array.isArray(data.commits)) {
         setCommits(data.commits);
@@ -212,6 +220,7 @@ export function GitCollabSheet({
   }, [open, tab, historyScope, activeBranch, focusCommitId, loadHistory]);
 
   React.useEffect(() => {
+    const seq = ++customDiffSeqRef.current;
     if (!compareFromId || !compareToId) {
       setCustomDiff(null);
       return;
@@ -221,6 +230,7 @@ export function GitCollabSheet({
         `/api/vcs/diff?mode=commits&fromCommitId=${encodeURIComponent(compareFromId)}&toCommitId=${encodeURIComponent(compareToId)}`,
       );
       const data = await res.json();
+      if (seq !== customDiffSeqRef.current) return;
       if (handleIf401(res, data)) return;
       if (data.ok) setCustomDiff(data.diff);
     })();
@@ -352,7 +362,7 @@ export function GitCollabSheet({
         body: JSON.stringify({
           branchName: activeBranch,
           message: commitMessage.trim(),
-          expectedHeadCommitId: headCommitId,
+          expectedHeadCommitId: baseCommitId || headCommitId,
         }),
       });
       const data = await res.json();
@@ -413,6 +423,8 @@ export function GitCollabSheet({
     try {
       if (opts?.fieldKey || opts?.skillName) {
         await onBeforeVcsMutation?.();
+      } else {
+        onCancelPendingSync?.();
       }
       const res = await fetch("/api/vcs/branch-draft", {
         method: "DELETE",
@@ -589,6 +601,7 @@ export function GitCollabSheet({
   };
 
   const handlePreviewBranchVsMain = async (branchName: string) => {
+    const seq = ++mrPreviewSeqRef.current;
     if (mrPreviewBranch === branchName) {
       setMrPreviewBranch(null);
       setMrPreviewDiff(null);
@@ -598,6 +611,7 @@ export function GitCollabSheet({
       `/api/vcs/diff?mode=branch-vs-main&branchName=${encodeURIComponent(branchName)}`,
     );
     const data = await res.json();
+    if (seq !== mrPreviewSeqRef.current) return;
     if (handleIf401(res, data)) return;
     if (data.ok && data.diff) {
       setMrPreviewBranch(branchName);

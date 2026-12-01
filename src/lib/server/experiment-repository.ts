@@ -3,7 +3,12 @@ import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { resolveTokenBreakdown } from "@/lib/token-usage";
 import { AppError } from "@/shared/errors";
-import { openSqliteDatabase, runMigrations } from "@/shared/sqlite-db";
+import {
+  SqliteDatabaseManager,
+  openSqliteDatabase,
+  runMigrations,
+  type UnitOfWork,
+} from "@/shared/sqlite-db";
 import type {
   ComparisonGroup,
   ExperimentRun,
@@ -50,6 +55,7 @@ export interface ListGroupsFilter {
 
 export interface ExperimentActorGuard {
   userId: string;
+  sessionId?: string;
   role: "branch_editor" | "main_maintainer";
 }
 
@@ -114,8 +120,12 @@ interface RawRunRow {
 export class SqliteExperimentRepository implements ExperimentRepository {
   private readonly db: DatabaseSyncType;
   private readonly ownsDb: boolean;
+  private readonly uow: UnitOfWork;
 
-  constructor(dbOrPath: string | DatabaseSyncType = path.join(process.cwd(), "data", "studio.db")) {
+  constructor(
+    dbOrPath: string | DatabaseSyncType = path.join(process.cwd(), "data", "studio.db"),
+    uow?: UnitOfWork,
+  ) {
     if (typeof dbOrPath === "string") {
       this.db = openSqliteDatabase(dbOrPath);
       this.ownsDb = true;
@@ -123,6 +133,7 @@ export class SqliteExperimentRepository implements ExperimentRepository {
       this.db = dbOrPath;
       this.ownsDb = false;
     }
+    this.uow = uow ?? new SqliteDatabaseManager(this.db);
     this.initSchema();
   }
 
@@ -260,21 +271,27 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     return this.mapGroupRow(groupRow, runs);
   }
 
-  private runInImmediateTx<T>(fn: () => T): T {
-    if (this.db.isTransaction) {
-      return fn();
-    }
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const res = fn();
-      this.db.exec("COMMIT");
-      return res;
-    } catch (err) {
-      if (this.db.isTransaction) {
-        this.db.exec("ROLLBACK");
+  private resolveActorRoleInTx(
+    userId: string | undefined,
+    sessionId: string | undefined,
+    fallbackRole: "branch_editor" | "main_maintainer",
+  ): "branch_editor" | "main_maintainer" {
+    if (!userId) return fallbackRole;
+    const row = this.db
+      .prepare("SELECT role, active_session_id FROM users WHERE id = ?")
+      .get(userId) as
+      | { role: "branch_editor" | "main_maintainer"; active_session_id: string | null }
+      | undefined;
+    if (!row) {
+      if (sessionId) {
+        throw new AppError("SESSION_EVICTED", "当前设备会话已失效，请重新登录", 401);
       }
-      throw err;
+      return fallbackRole;
     }
+    if (sessionId && row.active_session_id !== sessionId) {
+      throw new AppError("SESSION_EVICTED", "当前设备会话已失效，请重新登录", 401);
+    }
+    return row.role;
   }
 
   async saveRuns(
@@ -287,7 +304,10 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     const branchName = input.branchName?.trim() || "main";
     const creatorLabel = ctx.username || ctx.actorId || "local";
 
-    const groupId = this.runInImmediateTx(() => {
+    const groupId = this.uow.runInWriteTransaction(() => {
+      if (ctx.userId && ctx.sessionId) {
+        this.resolveActorRoleInTx(ctx.userId, ctx.sessionId, ctx.role ?? "branch_editor");
+      }
       const existing = this.db
         .prepare(
           `SELECT id FROM comparison_groups
@@ -371,22 +391,59 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     title: string,
     actor?: ExperimentActorGuard,
   ): Promise<boolean> {
-    const group = await this.getGroup(tenantId, idOrInputHash, actor?.userId);
-    if (!group) return false;
-    if (
-      actor &&
-      group.ownerUserId !== actor.userId &&
-      actor.role !== "main_maintainer"
-    ) {
-      throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以重命名该对比组", 403);
-    }
+    return this.uow.runInWriteTransaction(() => {
+      const effectiveRole = actor
+        ? this.resolveActorRoleInTx(actor.userId, actor.sessionId, actor.role)
+        : "branch_editor";
 
-    const res = this.db
-      .prepare(
-        `UPDATE comparison_groups SET title = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
-      )
-      .run(title.trim(), new Date().toISOString(), tenantId, group.id);
-    return Number(res.changes) > 0;
+      let existing = this.db
+        .prepare(
+          `SELECT id, owner_user_id FROM comparison_groups
+           WHERE tenant_id = ? AND id = ?`,
+        )
+        .get(tenantId, idOrInputHash) as
+        | { id: string; owner_user_id: string }
+        | undefined;
+
+      if (!existing && actor?.userId) {
+        existing = this.db
+          .prepare(
+            `SELECT id, owner_user_id FROM comparison_groups
+             WHERE tenant_id = ? AND input_hash = ? AND owner_user_id = ?
+             ORDER BY updated_at DESC LIMIT 1`,
+          )
+          .get(tenantId, idOrInputHash, actor.userId) as
+          | { id: string; owner_user_id: string }
+          | undefined;
+      }
+      if (!existing) {
+        existing = this.db
+          .prepare(
+            `SELECT id, owner_user_id FROM comparison_groups
+             WHERE tenant_id = ? AND input_hash = ?
+             ORDER BY updated_at DESC LIMIT 1`,
+          )
+          .get(tenantId, idOrInputHash) as
+          | { id: string; owner_user_id: string }
+          | undefined;
+      }
+
+      if (!existing) return false;
+      if (
+        actor &&
+        existing.owner_user_id !== actor.userId &&
+        effectiveRole !== "main_maintainer"
+      ) {
+        throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以重命名该对比组", 403);
+      }
+
+      const res = this.db
+        .prepare(
+          `UPDATE comparison_groups SET title = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
+        )
+        .run(title.trim(), new Date().toISOString(), tenantId, existing.id);
+      return Number(res.changes) > 0;
+    });
   }
 
   async deleteRun(
@@ -394,7 +451,11 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     runId: string,
     actor?: ExperimentActorGuard,
   ): Promise<boolean> {
-    return this.runInImmediateTx(() => {
+    return this.uow.runInWriteTransaction(() => {
+      const effectiveRole = actor
+        ? this.resolveActorRoleInTx(actor.userId, actor.sessionId, actor.role)
+        : "branch_editor";
+
       const existing = this.db
         .prepare(
           `SELECT r.group_id, g.owner_user_id
@@ -409,7 +470,7 @@ export class SqliteExperimentRepository implements ExperimentRepository {
       if (
         actor &&
         existing.owner_user_id !== actor.userId &&
-        actor.role !== "main_maintainer"
+        effectiveRole !== "main_maintainer"
       ) {
         throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以删除该对比记录", 403);
       }
@@ -535,13 +596,4 @@ export function buildPromptBundle(group: ComparisonGroup): PromptBundle {
       createdAt: r.createdAt,
     })),
   };
-}
-
-let sharedExpRepo: SqliteExperimentRepository | null = null;
-
-export function getExperimentRepository(): SqliteExperimentRepository {
-  if (!sharedExpRepo) {
-    sharedExpRepo = new SqliteExperimentRepository();
-  }
-  return sharedExpRepo;
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 import { RenameGroupRequestSchema } from "@/types/studio";
 
@@ -11,8 +11,14 @@ export async function PATCH(
   context: { params: Promise<{ hash: string }> },
 ) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const { hash } = await context.params;
+    let decodedHash: string;
+    try {
+      decodedHash = decodeURIComponent(hash);
+    } catch {
+      return apiError(400, "VALIDATION_ERROR", "对比组标识编码无效");
+    }
     const url = new URL(request.url);
     const scope = (url.searchParams.get("scope") as "mine" | "branch" | "team") || "mine";
     const branchName = url.searchParams.get("branch") ?? undefined;
@@ -26,13 +32,14 @@ export async function PATCH(
         parsed.error.issues.map((i) => i.message).join("；"),
       );
     }
+    const ctx = requireRequestContext(request, { touchActivity: true });
 
     const container = getAppContainer();
     const updated = await container.experiments.renameGroup(
       ctx.tenantId,
-      decodeURIComponent(hash),
+      decodedHash,
       parsed.data.title,
-      { userId: ctx.userId, role: ctx.role },
+      { userId: ctx.userId, sessionId: ctx.sessionId, role: ctx.role },
     );
     if (!updated) {
       return apiError(404, "GROUP_NOT_FOUND", "未找到对应的对比组");

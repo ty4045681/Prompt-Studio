@@ -87,6 +87,18 @@ export class VcsService {
     this.diskMirror = new MainSkillDiskMirror(this.defaultSkillsDir);
   }
 
+  private assertActiveSessionInTx(userId: string, sessionId?: string): void {
+    if (!sessionId) return;
+    const activeSessionId = this.repo.getUserActiveSessionId(userId);
+    if (!activeSessionId || activeSessionId !== sessionId) {
+      throw new AppError(
+        "SESSION_EVICTED",
+        "当前设备会话已失效，已阻止继续修改",
+        401,
+      );
+    }
+  }
+
   private loadInitialSkillsFromDiskOrPreset(): Record<string, string> {
     const skills: Record<string, string> = {};
     if (fs.existsSync(this.defaultSkillsDir)) {
@@ -285,6 +297,7 @@ export class VcsService {
 
   createBranch(params: {
     userId: string;
+    sessionId?: string;
     name: string;
     fromRef?: string;
   }): VcsBranch {
@@ -294,6 +307,7 @@ export class VcsService {
     }
 
     return this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       if (this.repo.getBranch(branchName)) {
         throw new AppError("BRANCH_EXISTS", `分支 ${branchName} 已存在`, 409);
       }
@@ -325,13 +339,14 @@ export class VcsService {
     });
   }
 
-  deleteBranch(params: { userId: string; branchName: string }): void {
+  deleteBranch(params: { userId: string; sessionId?: string; branchName: string }): void {
     const name = params.branchName.trim();
     if (name === "main") {
       throw new AppError("PROTECTED_BRANCH", "受保护主干分支 main 不允许删除", 403);
     }
 
     this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const branch = this.repo.getBranch(name);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${name} 不存在`, 404);
@@ -394,7 +409,7 @@ export class VcsService {
     return {
       branch,
       headCommit,
-      baseCommitId: draft?.baseCommitId ?? branch.headCommitId,
+      baseCommitId: !branch.isProtected && draft?.snapshot ? draft.baseCommitId : branch.headCommitId,
       snapshot: effectiveSnapshot,
       runtimeState,
       isDirty,
@@ -458,10 +473,17 @@ export class VcsService {
         : (existing?.runtimeState ??
           createDefaultBranchRuntimeState(nextSnapshot ?? headSnap));
 
+    const nextBaseCommitId =
+      nextSnapshot === null
+        ? branch.headCommitId
+        : existing?.snapshot
+          ? existing.baseCommitId
+          : (params.baseCommitId ?? branch.headCommitId);
+
     this.repo.upsertDraft({
       userId: params.userId,
       branchName: params.branchName,
-      baseCommitId: existing?.baseCommitId ?? params.baseCommitId ?? branch.headCommitId,
+      baseCommitId: nextBaseCommitId,
       snapshot: nextSnapshot,
       runtimeState: nextRuntime,
       updatedAt: new Date().toISOString(),
@@ -485,11 +507,13 @@ export class VcsService {
 
   discardBranchDraft(params: {
     userId: string;
+    sessionId?: string;
     branchName: string;
     fieldKey?: SnapshotFieldKey;
     skillName?: string;
   }): EffectiveBranchView {
     this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const branch = this.repo.getBranch(params.branchName);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
@@ -504,26 +528,31 @@ export class VcsService {
         return;
       }
 
+      const baseSnap = this.getSnapshotForCommit(existing.baseCommitId);
       const updated: WorkspaceAssetSnapshot = {
         ...existing.snapshot,
         skills: { ...existing.snapshot.skills },
       };
       if (params.fieldKey) {
-        updated[params.fieldKey] = headSnap[params.fieldKey];
+        updated[params.fieldKey] = baseSnap[params.fieldKey];
       }
       if (params.skillName) {
-        if (params.skillName in headSnap.skills) {
-          updated.skills[params.skillName] = headSnap.skills[params.skillName];
+        if (params.skillName in baseSnap.skills) {
+          updated.skills[params.skillName] = baseSnap.skills[params.skillName];
         } else {
           delete updated.skills[params.skillName];
         }
       }
 
+      const stillHasLocalEdits =
+        !snapshotsEqual(baseSnap, updated) && !snapshotsEqual(headSnap, updated);
+      const nextSnapshot = stillHasLocalEdits ? updated : null;
+
       this.repo.upsertDraft({
         userId: params.userId,
         branchName: params.branchName,
-        baseCommitId: branch.headCommitId,
-        snapshot: snapshotsEqual(headSnap, updated) ? null : updated,
+        baseCommitId: nextSnapshot === null ? branch.headCommitId : existing.baseCommitId,
+        snapshot: nextSnapshot,
         runtimeState: existing.runtimeState,
         updatedAt: nowIso,
       });
@@ -534,6 +563,7 @@ export class VcsService {
 
   commitBranchDraft(params: {
     userId: string;
+    sessionId?: string;
     username: string;
     branchName: string;
     message: string;
@@ -545,6 +575,7 @@ export class VcsService {
     }
 
     return this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const branch = this.repo.getBranch(params.branchName);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
@@ -558,8 +589,20 @@ export class VcsService {
       }
 
       const draft = this.repo.getDraft(params.userId, params.branchName);
-      const expectedHead = params.expectedHeadCommitId ?? draft?.baseCommitId ?? branch.headCommitId;
-      if (branch.headCommitId !== expectedHead) {
+      if (draft?.snapshot && draft.baseCommitId !== branch.headCommitId) {
+        throw new AppError(
+          "BRANCH_HEAD_CONFLICT",
+          "当前草稿基于较旧提交，分支已被其他成员推进新提交，请先同步最新分支提交后再提交",
+          409,
+          {
+            data: {
+              currentHeadCommitId: branch.headCommitId,
+              draftBaseCommitId: draft.baseCommitId,
+            },
+          },
+        );
+      }
+      if (params.expectedHeadCommitId && branch.headCommitId !== params.expectedHeadCommitId) {
         throw new AppError(
           "BRANCH_HEAD_CONFLICT",
           "该分支已被其他成员推进新提交，请先同步最新分支提交后再提交",
@@ -641,10 +684,12 @@ export class VcsService {
 
   syncBranchHead(params: {
     userId: string;
+    sessionId?: string;
     branchName: string;
     resolutions?: Record<string, ConflictResolutionChoice>;
   }): { hasConflicts: boolean; baseCommitId: string; conflicts: MergeConflictItem[]; baseSnapshot?: WorkspaceAssetSnapshot; oursSnapshot?: WorkspaceAssetSnapshot; theirsSnapshot?: WorkspaceAssetSnapshot } {
     return this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const branch = this.repo.getBranch(params.branchName);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
@@ -694,6 +739,7 @@ export class VcsService {
 
   syncMainIntoBranch(params: {
     userId: string;
+    sessionId?: string;
     username: string;
     branchName: string;
     autoCommitMessage?: string;
@@ -701,6 +747,7 @@ export class VcsService {
     resolutions?: Record<string, ConflictResolutionChoice>;
   }): SyncMergeOutcome {
     return this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const branch = this.repo.getBranch(params.branchName);
       const main = this.repo.getBranch("main");
       if (!branch || !main) {
@@ -713,11 +760,15 @@ export class VcsService {
       const draft = this.repo.getDraft(params.userId, params.branchName);
       let branchHeadSnap = this.getSnapshotForCommit(branch.headCommitId);
       let workingBranchHeadId = branch.headCommitId;
-      let shouldDiscardDraft = false;
 
       if (draft?.snapshot && !snapshotsEqual(branchHeadSnap, draft.snapshot)) {
         if (params.discardDraft) {
-          shouldDiscardDraft = true;
+          this.repo.clearDraftSnapshot(
+            params.userId,
+            params.branchName,
+            branch.headCommitId,
+            new Date().toISOString(),
+          );
         } else if (params.autoCommitMessage?.trim()) {
           if (draft.baseCommitId !== branch.headCommitId) {
             throw new AppError(
@@ -733,10 +784,10 @@ export class VcsService {
             userId: params.userId,
             username: params.username,
             message: params.autoCommitMessage.trim(),
+            clearDraftForUserId: params.userId,
           });
           workingBranchHeadId = committed.id;
           branchHeadSnap = this.getSnapshotForCommit(committed.id);
-          shouldDiscardDraft = true;
         } else {
           throw new AppError(
             "DIRTY_DRAFT_REQUIRES_COMMIT",
@@ -748,14 +799,6 @@ export class VcsService {
 
       const { behindCount } = this.computeAheadBehind(workingBranchHeadId, main.headCommitId);
       if (behindCount === 0) {
-        if (shouldDiscardDraft) {
-          this.repo.clearDraftSnapshot(
-            params.userId,
-            params.branchName,
-            branch.headCommitId,
-            new Date().toISOString(),
-          );
-        }
         return { status: "already_up_to_date" };
       }
 
@@ -866,6 +909,7 @@ export class VcsService {
 
   createMergeRequest(params: {
     userId: string;
+    sessionId?: string;
     username: string;
     sourceBranch: string;
     title: string;
@@ -880,6 +924,7 @@ export class VcsService {
     }
 
     const created = this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const source = this.repo.getBranch(params.sourceBranch);
       const main = this.repo.getBranch("main");
       if (!source || !main) {
@@ -899,11 +944,15 @@ export class VcsService {
       const draft = this.repo.getDraft(params.userId, params.sourceBranch);
       let sourceSnap = this.getSnapshotForCommit(source.headCommitId);
       let sourceHeadId = source.headCommitId;
-      let shouldClearDraft = false;
 
       if (draft?.snapshot && !snapshotsEqual(sourceSnap, draft.snapshot)) {
         if (params.discardDraft) {
-          shouldClearDraft = true;
+          this.repo.clearDraftSnapshot(
+            params.userId,
+            params.sourceBranch,
+            source.headCommitId,
+            new Date().toISOString(),
+          );
         } else if (params.autoCommitMessage?.trim()) {
           if (draft.baseCommitId !== source.headCommitId) {
             throw new AppError("BRANCH_HEAD_CONFLICT", "分支已有新提交，请先同步分支最新提交", 409);
@@ -915,10 +964,10 @@ export class VcsService {
             userId: params.userId,
             username: params.username,
             message: params.autoCommitMessage.trim(),
+            clearDraftForUserId: params.userId,
           });
           sourceHeadId = committed.id;
           sourceSnap = this.getSnapshotForCommit(committed.id);
-          shouldClearDraft = true;
         } else {
           throw new AppError(
             "DIRTY_DRAFT_REQUIRES_COMMIT",
@@ -975,14 +1024,6 @@ export class VcsService {
         updatedAt: nowIso,
       };
       this.repo.insertMergeRequest(mr);
-      if (shouldClearDraft) {
-        this.repo.clearDraftSnapshot(
-          params.userId,
-          params.sourceBranch,
-          sourceHeadId,
-          nowIso,
-        );
-      }
       this.repo.insertDomainEvent({
         eventType: "MergeRequestUpdatedEvent",
         targetUserId: null,
@@ -999,28 +1040,34 @@ export class VcsService {
       return mr;
     });
 
-    this.eventBus.publish({
-      type: "MergeRequestUpdatedEvent",
-      occurredAt: created.createdAt,
-      payload: {
-        mergeRequestId: created.id,
-        sourceBranch: created.sourceBranch,
-        status: created.status,
-        actorUserId: params.userId,
-        actorUsername: params.username,
-      },
-    });
+    try {
+      this.eventBus.publish({
+        type: "MergeRequestUpdatedEvent",
+        occurredAt: created.createdAt,
+        payload: {
+          mergeRequestId: created.id,
+          sourceBranch: created.sourceBranch,
+          status: created.status,
+          actorUserId: params.userId,
+          actorUsername: params.username,
+        },
+      });
+    } catch (err) {
+      console.error("[VcsService] Failed publishing MergeRequestUpdatedEvent:", err);
+    }
 
     return created;
   }
 
   closeMergeRequest(params: {
     userId: string;
+    sessionId?: string;
     mergeRequestId: string;
     reviewNote?: string;
   }): VcsMergeRequest {
     const actorName = this.repo.getUserDisplayName(params.userId) ?? params.userId;
     const updated = this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const mr = this.repo.getMergeRequest(params.mergeRequestId);
       if (!mr) {
         throw new AppError("MR_NOT_FOUND", "未找到对应的合并请求", 404);
@@ -1057,22 +1104,27 @@ export class VcsService {
       return latest;
     });
 
-    this.eventBus.publish({
-      type: "MergeRequestUpdatedEvent",
-      occurredAt: updated.updatedAt,
-      payload: {
-        mergeRequestId: updated.id,
-        sourceBranch: updated.sourceBranch,
-        status: updated.status,
-        actorUserId: params.userId,
-        actorUsername: actorName,
-      },
-    });
+    try {
+      this.eventBus.publish({
+        type: "MergeRequestUpdatedEvent",
+        occurredAt: updated.updatedAt,
+        payload: {
+          mergeRequestId: updated.id,
+          sourceBranch: updated.sourceBranch,
+          status: updated.status,
+          actorUserId: params.userId,
+          actorUsername: actorName,
+        },
+      });
+    } catch (err) {
+      console.error("[VcsService] Failed publishing MergeRequestUpdatedEvent:", err);
+    }
     return updated;
   }
 
   mergeIntoMain(params: {
     actorUserId: string;
+    sessionId?: string;
     actorUsername: string;
     mergeRequestId?: string;
     sourceBranch?: string;
@@ -1087,6 +1139,7 @@ export class VcsService {
     let mergedSnapshotForMirror: WorkspaceAssetSnapshot | null = null;
 
     const result = this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.actorUserId, params.sessionId);
       // TOCTOU guard: re-verify main_maintainer inside write transaction
       const role = this.repo.getUserRole(params.actorUserId);
       if (role !== "main_maintainer") {
@@ -1147,11 +1200,15 @@ export class VcsService {
       const draft = this.repo.getDraft(params.actorUserId, source.name);
       let sourceHeadId = source.headCommitId;
       let sourceSnap = this.getSnapshotForCommit(source.headCommitId);
-      let shouldClearDraft = false;
 
       if (!mr && draft?.snapshot && !snapshotsEqual(sourceSnap, draft.snapshot)) {
         if (params.discardDraft) {
-          shouldClearDraft = true;
+          this.repo.clearDraftSnapshot(
+            params.actorUserId,
+            source.name,
+            source.headCommitId,
+            new Date().toISOString(),
+          );
         } else if (params.autoCommitMessage?.trim()) {
           if (draft.baseCommitId !== source.headCommitId) {
             throw new AppError("BRANCH_HEAD_CONFLICT", "分支已有新提交，请先同步", 409);
@@ -1163,10 +1220,10 @@ export class VcsService {
             userId: params.actorUserId,
             username: params.actorUsername,
             message: params.autoCommitMessage.trim(),
+            clearDraftForUserId: params.actorUserId,
           });
           sourceHeadId = committed.id;
           sourceSnap = this.getSnapshotForCommit(committed.id);
-          shouldClearDraft = true;
         } else {
           throw new AppError(
             "DIRTY_DRAFT_REQUIRES_COMMIT",
@@ -1276,15 +1333,6 @@ export class VcsService {
         });
       }
 
-      if (shouldClearDraft) {
-        this.repo.clearDraftSnapshot(
-          params.actorUserId,
-          source.name,
-          sourceHeadId,
-          nowIso,
-        );
-      }
-
       const notificationSeq = this.repo.insertMainNotification({
         commitId: mergeCommit.id,
         sourceBranch: source.name,
@@ -1348,7 +1396,11 @@ export class VcsService {
     });
 
     for (const ev of events) {
-      this.eventBus.publish(ev);
+      try {
+        this.eventBus.publish(ev);
+      } catch (err) {
+        console.error("[VcsService] Failed publishing domain event:", err);
+      }
     }
 
     if (this.syncMainSkillsToDisk && mergedSnapshotForMirror) {
@@ -1362,12 +1414,14 @@ export class VcsService {
 
   revertCommitOnBranch(params: {
     userId: string;
+    sessionId?: string;
     username: string;
     branchName: string;
     commitId: string;
     message?: string;
   }): VcsCommit {
     return this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(params.userId, params.sessionId);
       const branch = this.repo.getBranch(params.branchName);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
@@ -1461,6 +1515,7 @@ export class VcsService {
     branchName: string,
     fileNameOrName: string,
     content: string,
+    sessionId?: string,
   ): SkillDocument {
     const { name, fileName } = normalizeSkillFileName(fileNameOrName);
     const byteLength = Buffer.byteLength(content, "utf8");
@@ -1472,6 +1527,7 @@ export class VcsService {
     }
 
     this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(userId, sessionId);
       const branch = this.repo.getBranch(branchName);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${branchName} 不存在`, 404);
@@ -1514,9 +1570,11 @@ export class VcsService {
     userId: string,
     branchName: string,
     fileNameOrName: string,
+    sessionId?: string,
   ): boolean {
     const { fileName } = normalizeSkillFileName(fileNameOrName);
     return this.uow.runInWriteTransaction(() => {
+      this.assertActiveSessionInTx(userId, sessionId);
       const branch = this.repo.getBranch(branchName);
       if (!branch) {
         throw new AppError("BRANCH_NOT_FOUND", `分支 ${branchName} 不存在`, 404);

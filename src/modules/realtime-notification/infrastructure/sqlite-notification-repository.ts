@@ -148,10 +148,30 @@ export class SqliteNotificationRepository {
     return row.cnt;
   }
 
-  listDomainEventsSince(lastEventId: number, limit = 50): DomainEventRow[] {
-    const rows = this.db
-      .prepare("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?")
-      .all(lastEventId, limit) as unknown as RawDomainEventRow[];
+  listDomainEventsSince(
+    lastEventId: number,
+    filter?: { userId?: string; sessionId?: string },
+    limit = 200,
+  ): DomainEventRow[] {
+    const rows =
+      filter?.userId !== undefined || filter?.sessionId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM domain_events
+               WHERE id > ?
+                 AND (target_user_id IS NULL OR target_user_id = ?)
+                 AND (target_session_id IS NULL OR target_session_id = ?)
+               ORDER BY id ASC LIMIT ?`,
+            )
+            .all(
+              lastEventId,
+              filter?.userId ?? "",
+              filter?.sessionId ?? "",
+              limit,
+            ) as unknown as RawDomainEventRow[])
+        : (this.db
+            .prepare("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?")
+            .all(lastEventId, limit) as unknown as RawDomainEventRow[]);
     return rows.map((r) => ({
       id: r.id,
       eventType: r.event_type,

@@ -69,7 +69,11 @@ export class NotificationService {
     return this.repo.getMaxDomainEventId();
   }
 
-  listDomainEventsSince(lastEventId: number): DomainEventRow[] {
-    return this.repo.listDomainEventsSince(lastEventId);
+  listDomainEventsSince(
+    lastEventId: number,
+    filter?: { userId?: string; sessionId?: string },
+    limit = 200,
+  ): DomainEventRow[] {
+    return this.repo.listDomainEventsSince(lastEventId, filter, limit);
   }
 }

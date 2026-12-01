@@ -526,4 +526,209 @@ describe("version-control", () => {
       db.close();
     }
   });
+
+  it("handles multi-merge DAG LCA (C1), dual commit head checks (C2), sync-main dirty/conflict states (C4), and clean/partial-discard baseCommitId (C5)", () => {
+    const db = openSqliteDatabase(dbPath);
+    try {
+      runMigrations(db);
+      seedUsers(db);
+      db.prepare("UPDATE users SET role = 'main_maintainer' WHERE id = 'u-bob'").run();
+      const uow = new SqliteDatabaseManager(db);
+      const repo = new SqliteVcsRepository(db);
+      const bus = new InMemoryEventBus();
+      const vcs = new VcsService(repo, uow, bus, { defaultSkillsDir: skillsDir });
+      vcs.ensureMainInitialized();
+
+      const c0View = vcs.getEffectiveBranchView("u-alice", "main");
+      const v0Prompt = c0View.snapshot.stage1SystemPrompt;
+
+      // C1: Alice creates branch at C0; Bob merges M1 updating stage1SystemPrompt to V1
+      vcs.createBranch({ userId: "u-alice", name: "work/alice-lca", fromRef: "main" });
+      vcs.createBranch({ userId: "u-bob", name: "work/bob-m1", fromRef: "main" });
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "work/bob-m1",
+        snapshot: { ...c0View.snapshot, stage1SystemPrompt: "V1 prompt" },
+      });
+      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "work/bob-m1", message: "V1" });
+      vcs.mergeIntoMain({ actorUserId: "u-bob", actorUsername: "Bob", sourceBranch: "work/bob-m1" });
+
+      // Alice syncs main (creating S1 with parents [C0, M1]) and commits A1 on unrelated stage1UserPrompt
+      const sync1 = vcs.syncMainIntoBranch({
+        userId: "u-alice",
+        username: "Alice",
+        branchName: "work/alice-lca",
+      });
+      expect(sync1.status).toBe("merged");
+      const s1View = vcs.getEffectiveBranchView("u-alice", "work/alice-lca");
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "work/alice-lca",
+        snapshot: { ...s1View.snapshot, stage1UserPrompt: "Alice unrelated change" },
+      });
+      vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "work/alice-lca", message: "A1" });
+
+      // Bob merges M2 reverting stage1SystemPrompt back from V1 -> V0 on main
+      vcs.createBranch({ userId: "u-bob", name: "work/bob-m2", fromRef: "main" });
+      const m1View = vcs.getEffectiveBranchView("u-bob", "main");
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "work/bob-m2",
+        snapshot: { ...m1View.snapshot, stage1SystemPrompt: v0Prompt },
+      });
+      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "work/bob-m2", message: "Revert S1 to V0" });
+      vcs.mergeIntoMain({ actorUserId: "u-bob", actorUsername: "Bob", sourceBranch: "work/bob-m2" });
+
+      // Alice merges work/alice-lca -> LCA must be M1 (not C0), preserving V0 on main!
+      const mergedAlice = vcs.mergeIntoMain({
+        actorUserId: "u-alice",
+        actorUsername: "Alice",
+        sourceBranch: "work/alice-lca",
+      });
+      expect(mergedAlice.commit.id).toBeTruthy();
+      const finalMain = vcs.getEffectiveBranchView("u-alice", "main");
+      expect(finalMain.snapshot.stage1SystemPrompt).toBe(v0Prompt);
+      expect(finalMain.snapshot.stage1UserPrompt).toBe("Alice unrelated change");
+
+      // C2 & C5: Clean runtime-only draft & single-field discard baseCommitId + commitBranchDraft
+      vcs.createBranch({ userId: "u-bob", name: "feat/c2-c5", fromRef: "main" });
+      const startView = vcs.getEffectiveBranchView("u-bob", "feat/c2-c5");
+      const cStart = startView.headCommit.id;
+
+      // Clean runtime-only draft row created at cStart
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c2-c5",
+        runtimeState: { ...startView.runtimeState, justSavedGroup: true },
+      });
+
+      // Alice commits C_alice on feat/c2-c5 changing stage1FenceData
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "feat/c2-c5",
+        baseCommitId: cStart,
+        snapshot: { ...startView.snapshot, stage1FenceData: '{"fence":"alice"}' },
+      });
+      const cAlice = vcs.commitBranchDraft({
+        userId: "u-alice",
+        username: "Alice",
+        branchName: "feat/c2-c5",
+        message: "Alice fence",
+      });
+
+      // C5a: Bob reloads -> clean runtime-only draft must report baseCommitId = cAlice.id (not cStart)
+      const bobReload = vcs.getEffectiveBranchView("u-bob", "feat/c2-c5");
+      expect(bobReload.baseCommitId).toBe(cAlice.id);
+
+      // Now Bob opens at cAlice.id and modifies stage1KnowledgeBase & stage1UserPrompt
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c2-c5",
+        baseCommitId: cAlice.id,
+        snapshot: {
+          ...bobReload.snapshot,
+          stage1KnowledgeBase: "KB bob",
+          stage1UserPrompt: "User bob",
+        },
+      });
+      // Alice advances feat/c2-c5 again to cAlice2
+      const aliceView2 = vcs.getEffectiveBranchView("u-alice", "feat/c2-c5");
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "feat/c2-c5",
+        baseCommitId: cAlice.id,
+        snapshot: { ...aliceView2.snapshot, stage1DataSnapshot: '{"snap":"alice2"}' },
+      });
+      const cAlice2 = vcs.commitBranchDraft({
+        userId: "u-alice",
+        username: "Alice",
+        branchName: "feat/c2-c5",
+        message: "Alice snap 2",
+      });
+
+      // C5b: Bob discards only stage1KnowledgeBase; remaining draft STILL has baseCommitId === cAlice.id (not cAlice2.id!)
+      const afterPartialDiscard = vcs.discardBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c2-c5",
+        fieldKey: "stage1KnowledgeBase",
+      });
+      expect(afterPartialDiscard.baseCommitId).toBe(cAlice.id);
+
+      // C2: Even if UI passes expectedHeadCommitId: cAlice2.id, commitBranchDraft MUST reject because draft.baseCommitId === cAlice.id !== cAlice2.id!
+      expect(() =>
+        vcs.commitBranchDraft({
+          userId: "u-bob",
+          username: "Bob",
+          branchName: "feat/c2-c5",
+          message: "Should fail BRANCH_HEAD_CONFLICT",
+          expectedHeadCommitId: cAlice2.id,
+        }),
+      ).toThrowError(AppError);
+
+      // C4: syncMainIntoBranch discardDraft+conflict & autoCommitMessage+behindCount===0
+      vcs.createBranch({ userId: "u-alice", name: "feat/c4-main-adv", fromRef: "main" });
+      const advM = vcs.getEffectiveBranchView("u-alice", "feat/c4-main-adv");
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "feat/c4-main-adv",
+        snapshot: { ...advM.snapshot, stage2SystemPrompt: "Main conflict S2" },
+      });
+      vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "feat/c4-main-adv", message: "main s2" });
+
+      vcs.createBranch({ userId: "u-bob", name: "feat/c4-branch", fromRef: "main" });
+      const b4 = vcs.getEffectiveBranchView("u-bob", "feat/c4-branch");
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c4-branch",
+        snapshot: { ...b4.snapshot, stage2SystemPrompt: "Branch head S2" },
+      });
+      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "feat/c4-branch", message: "branch s2" });
+
+      vcs.mergeIntoMain({ actorUserId: "u-alice", actorUsername: "Alice", sourceBranch: "feat/c4-main-adv" });
+
+      // Bob makes dirty draft then runs syncMainIntoBranch({ discardDraft: true }) -> conflict, then { resolutions } MUST succeed!
+      const b4After = vcs.getEffectiveBranchView("u-bob", "feat/c4-branch");
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c4-branch",
+        snapshot: { ...b4After.snapshot, stage1CandidateDomains: "Bob dirty throwaway" },
+      });
+      const c4DiscardRes = vcs.syncMainIntoBranch({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "feat/c4-branch",
+        discardDraft: true,
+      });
+      expect(c4DiscardRes.status).toBe("conflict");
+      const c4Resolved = vcs.syncMainIntoBranch({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "feat/c4-branch",
+        resolutions: {
+          "field:stage2SystemPrompt": { choice: "ours" },
+        },
+      });
+      expect(c4Resolved.status).toBe("merged");
+
+      // C4c: autoCommitMessage + behindCount === 0 rebases draft baseCommitId to new committed head
+      const b4Synced = vcs.getEffectiveBranchView("u-bob", "feat/c4-branch");
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c4-branch",
+        snapshot: { ...b4Synced.snapshot, stage1CandidateDomains: "Auto committed on up-to-date branch" },
+      });
+      const upToDateRes = vcs.syncMainIntoBranch({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "feat/c4-branch",
+        autoCommitMessage: "Auto commit",
+      });
+      expect(upToDateRes.status).toBe("already_up_to_date");
+      const b4AfterAuto = vcs.getEffectiveBranchView("u-bob", "feat/c4-branch");
+      expect(b4AfterAuto.baseCommitId).toBe(b4AfterAuto.headCommit.id);
+      expect(b4AfterAuto.isDirty).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -8,6 +8,15 @@ import type {
   WorkspaceAssetSnapshot,
 } from "@/modules/version-control/domain/models";
 import { getAppContainer } from "@/shared/app-container";
+import { AppError } from "@/shared/errors";
+
+export function decodeBranchParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new AppError("INVALID_BRANCH_NAME", "分支名称编码无效", 400);
+  }
+}
 
 export async function handleDraftPut(request: Request, explicitBranchName?: string) {
   try {
@@ -70,6 +79,7 @@ export async function handleDraftDelete(request: Request, explicitBranchName?: s
     const container = getAppContainer();
     const view = container.vcs.discardBranchDraft({
       userId: ctx.userId,
+      sessionId: ctx.sessionId,
       branchName,
       fieldKey: (url.searchParams.get("fieldKey") as SnapshotFieldKey | null) ?? body.fieldKey,
       skillName: url.searchParams.get("skillName") ?? body.skillName,
@@ -100,6 +110,7 @@ export async function handleBranchCommit(request: Request, explicitBranchName?: 
     const container = getAppContainer();
     const commit = container.vcs.commitBranchDraft({
       userId: ctx.userId,
+      sessionId: ctx.sessionId,
       username: ctx.username,
       branchName,
       message: body.message ?? "",
@@ -132,6 +143,7 @@ export async function handleSyncHead(request: Request, explicitBranchName?: stri
     const container = getAppContainer();
     const outcome = container.vcs.syncBranchHead({
       userId: ctx.userId,
+      sessionId: ctx.sessionId,
       branchName,
       resolutions: body.resolutions,
     });
@@ -181,6 +193,7 @@ export async function handleSyncMain(request: Request, explicitBranchName?: stri
     const container = getAppContainer();
     const outcome = container.vcs.syncMainIntoBranch({
       userId: ctx.userId,
+      sessionId: ctx.sessionId,
       username: ctx.username,
       branchName,
       autoCommitMessage: body.autoCommitMessage,
@@ -245,6 +258,7 @@ export async function handleDirectMergeToMain(
     const container = getAppContainer();
     const result = container.vcs.mergeIntoMain({
       actorUserId: ctx.userId,
+      sessionId: ctx.sessionId,
       actorUsername: ctx.username,
       sourceBranch: branchName,
       title: body.title,

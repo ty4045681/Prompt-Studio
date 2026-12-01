@@ -176,6 +176,44 @@ describe("realtime-notification", () => {
         signal: acPreAborted.signal,
       });
       expect(hub.getActiveConnectionCount("sess-aborted")).toBe(0);
+
+      // I3: closeSession closes active streams immediately & replay SQL filtering handles >50 unrelated events
+      const acClose = new AbortController();
+      hub.openStream({
+        userId: "u-alice",
+        sessionId: "sess-to-close",
+        signal: acClose.signal,
+      });
+      expect(hub.getActiveConnectionCount("sess-to-close")).toBe(1);
+      hub.closeSession("sess-to-close");
+      expect(hub.getActiveConnectionCount("sess-to-close")).toBe(0);
+
+      // Insert a targeted event for Alice followed by 60 events targeted at Bob's session only
+      const baseEventId = svc.getLatestDomainEventId();
+      db.prepare(
+        `INSERT INTO domain_events (event_type, target_user_id, target_session_id, payload_json, created_at)
+         VALUES ('RoleChangedEvent', 'u-alice', NULL, ?, ?)`,
+      ).run(
+        JSON.stringify({ userId: "u-alice", oldRole: "branch_editor", newRole: "main_maintainer", actorUserId: "u-bob" }),
+        new Date().toISOString(),
+      );
+      for (let i = 0; i < 60; i++) {
+        db.prepare(
+          `INSERT INTO domain_events (event_type, target_user_id, target_session_id, payload_json, created_at)
+           VALUES ('SessionExpiredEvent', 'u-bob', 'sess-bob-only', ?, ?)`,
+        ).run(JSON.stringify({ userId: "u-bob", targetSessionId: "sess-bob-only" }), new Date().toISOString());
+      }
+      const acAliceFiltered = new AbortController();
+      const filteredStream = hub.openStream({
+        userId: "u-alice",
+        sessionId: "sess-alice-filter",
+        lastEventId: String(baseEventId),
+        signal: acAliceFiltered.signal,
+      });
+      const filteredReader = filteredStream.getReader();
+      const firstFiltered = decoder.decode((await filteredReader.read()).value);
+      expect(firstFiltered).toContain("event: role_changed");
+      acAliceFiltered.abort();
     } finally {
       hub.closeAll();
       db.close();

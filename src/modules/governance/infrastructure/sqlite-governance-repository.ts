@@ -40,11 +40,20 @@ interface RawAuditRow {
 export class SqliteGovernanceRepository {
   constructor(private readonly db: DatabaseSyncType) {}
 
-  findUser(userId: string): { id: string; displayName: string; role: UserRole } | null {
+  findUser(userId: string): { id: string; displayName: string; role: UserRole; activeSessionId: string | null } | null {
     const row = this.db
-      .prepare("SELECT id, display_name, role FROM users WHERE id = ?")
-      .get(userId) as { id: string; display_name: string; role: UserRole } | undefined;
-    return row ? { id: row.id, displayName: row.display_name, role: row.role } : null;
+      .prepare("SELECT id, display_name, role, active_session_id FROM users WHERE id = ?")
+      .get(userId) as
+      | { id: string; display_name: string; role: UserRole; active_session_id: string | null }
+      | undefined;
+    return row
+      ? {
+          id: row.id,
+          displayName: row.display_name,
+          role: row.role,
+          activeSessionId: row.active_session_id,
+        }
+      : null;
   }
 
   countMainMaintainers(): number {

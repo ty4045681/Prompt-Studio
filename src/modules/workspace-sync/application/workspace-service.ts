@@ -175,6 +175,9 @@ export class WorkspaceService {
       }
 
       const targetBranch = params.state.activeBranch || existing.activeBranch;
+      if (!this.vcs.hasBranch(targetBranch)) {
+        throw new AppError("BRANCH_NOT_FOUND", `目标分支 ${targetBranch} 不存在`, 404);
+      }
       if (params.branchSnapshot !== undefined || sanitizedRuntime !== undefined) {
         this.vcs.saveBranchDraftInTx({
           userId: params.userId,

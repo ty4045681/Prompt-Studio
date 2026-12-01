@@ -3,6 +3,7 @@ import { DEFAULT_TEMPERATURE } from "@/lib/constants";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
 import { runStage2Batch } from "@/lib/server/llm-gateway";
 import {
+  assertHasSessionCookie,
   requireRequestContext,
   resolveEffectiveUserCredentials,
 } from "@/lib/server/request-context";
@@ -12,8 +13,9 @@ export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = await parseJsonBody(request);
+    const ctx = requireRequestContext(request, { touchActivity: true });
 
     const parsedReq = Stage2RunRequestSchema.safeParse(body);
     if (!parsedReq.success) {

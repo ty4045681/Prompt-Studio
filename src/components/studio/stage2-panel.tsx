@@ -99,6 +99,8 @@ interface Stage2PanelProps {
   onChangeTemperature: (t: number) => void;
   running: boolean;
   elapsedMs: number;
+  collapsed?: boolean;
+  onToggleCollapsed?: (collapsed: boolean) => void;
   runs: Stage2RunItemView[];
   lastRenderedPrompt: RenderedPrompt | null;
   savingComparison: boolean;
@@ -139,6 +141,8 @@ export function Stage2Panel({
   onChangeTemperature,
   running,
   elapsedMs,
+  collapsed: controlledCollapsed,
+  onToggleCollapsed,
   runs,
   lastRenderedPrompt,
   savingComparison,
@@ -149,7 +153,16 @@ export function Stage2Panel({
   onOpenProviders,
 }: Stage2PanelProps) {
   const quickUploadRef = React.useRef<HTMLInputElement | null>(null);
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [internalCollapsed, setInternalCollapsed] = React.useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (updater: boolean | ((v: boolean) => boolean)) => {
+    const next = typeof updater === "function" ? updater(collapsed) : updater;
+    if (onToggleCollapsed) {
+      onToggleCollapsed(next);
+    } else {
+      setInternalCollapsed(next);
+    }
+  };
   const [schemaOpen, setSchemaOpen] = React.useState(false);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [rawModal, setRawModal] = React.useState<{

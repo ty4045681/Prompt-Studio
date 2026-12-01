@@ -180,6 +180,7 @@ export function StudioWorkspace() {
     React.useState<Stage1Inputs>(DEFAULT_STAGE1_INPUTS);
   const [stage1Target, setStage1Target] = React.useState<ModelTarget | null>(null);
   const [stage1Temp, setStage1Temp] = React.useState(DEFAULT_TEMPERATURE);
+  const [stage1Collapsed, setStage1Collapsed] = React.useState(false);
   const [stage1Running, setStage1Running] = React.useState(false);
   const [stage1Elapsed, setStage1Elapsed] = React.useState(0);
   const [stage1Result, setStage1Result] = React.useState<Stage1RunView | null>(
@@ -225,6 +226,7 @@ export function StudioWorkspace() {
     React.useState<ModelTarget | null>(null);
   const [stage2MultiTargets, setStage2MultiTargets] = React.useState<ModelTarget[]>([]);
   const [stage2Temp, setStage2Temp] = React.useState(DEFAULT_TEMPERATURE);
+  const [stage2Collapsed, setStage2Collapsed] = React.useState(false);
   const [stage2Running, setStage2Running] = React.useState(false);
   const [stage2Elapsed, setStage2Elapsed] = React.useState(0);
   const [stage2Runs, setStage2Runs] = React.useState<Stage2RunItemView[]>([]);
@@ -266,9 +268,19 @@ export function StudioWorkspace() {
   notificationsRef.current = notifications;
   const latestPayloadRef = React.useRef<OutboxSyncPayload | null>(null);
   const outboxRef = React.useRef<SyncOutbox<OutboxSyncPayload> | null>(null);
+  const bootstrapSeqRef = React.useRef(0);
+  const groupsSeqRef = React.useRef(0);
+  const skillMatchSeqRef = React.useRef(0);
+  const stage1RunSeqRef = React.useRef(0);
+  const stage2RunSeqRef = React.useRef(0);
 
   const resetClientWorkspaceState = React.useCallback(() => {
     sessionExpiresAtRef.current = null;
+    bootstrapSeqRef.current += 1;
+    groupsSeqRef.current += 1;
+    skillMatchSeqRef.current += 1;
+    stage1RunSeqRef.current += 1;
+    stage2RunSeqRef.current += 1;
     setActiveBranch("main");
     setIsMainBranch(true);
     setHeadCommitId("");
@@ -300,6 +312,7 @@ export function StudioWorkspace() {
     setStage1Inputs(DEFAULT_STAGE1_INPUTS);
     setStage1Target(null);
     setStage1Temp(DEFAULT_TEMPERATURE);
+    setStage1Collapsed(false);
     setStage1Result(null);
     setStage1Error(null);
     setStage2Locked(false);
@@ -316,6 +329,7 @@ export function StudioWorkspace() {
     setStage2SingleTarget(null);
     setStage2MultiTargets([]);
     setStage2Temp(DEFAULT_TEMPERATURE);
+    setStage2Collapsed(false);
     setStage2Runs([]);
     setStage2LastPrompt(null);
     setJustSavedGroup(false);
@@ -389,7 +403,7 @@ export function StudioWorkspace() {
       if (!outboxRef.current) {
         outboxRef.current = new SyncOutbox<OutboxSyncPayload>({
           initialRevision,
-          sender: async ({ expectedRevision, payload }) => {
+          sender: async ({ expectedRevision, payload, signal }) => {
             const res = await fetch("/api/workspace/state", {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
@@ -397,8 +411,15 @@ export function StudioWorkspace() {
                 expectedRevision,
                 ...payload,
               }),
+              signal,
             });
+            if (signal?.aborted) {
+              return { ok: false, errorCode: "ABORTED", message: "请求已取消" };
+            }
             const data = await res.json();
+            if (signal?.aborted) {
+              return { ok: false, errorCode: "ABORTED", message: "请求已取消" };
+            }
             if (!res.ok || !data.ok) {
               return {
                 ok: false,
@@ -535,141 +556,144 @@ export function StudioWorkspace() {
       groups?: ComparisonGroup[];
     }) => {
       applyingHydrationRef.current = true;
-      try {
-        if (data.user) {
-          setAuthUser(data.user);
-        }
-        if (data.session?.expiresAt) {
-          sessionExpiresAtRef.current = data.session.expiresAt;
-        }
-        if (typeof data.idleTimeoutSeconds === "number" && data.idleTimeoutSeconds > 0) {
-          idleTimeoutSecondsRef.current = data.idleTimeoutSeconds;
-        }
+      stage1RunSeqRef.current += 1;
+      stage2RunSeqRef.current += 1;
+      skillMatchSeqRef.current += 1;
 
-        const ws = data.workspaceState;
-        const bv = data.branchView;
-        ensureOutbox(ws.revision);
+      if (data.user) {
+        setAuthUser(data.user);
+      }
+      if (data.session?.expiresAt) {
+        sessionExpiresAtRef.current = data.session.expiresAt;
+      }
+      if (typeof data.idleTimeoutSeconds === "number" && data.idleTimeoutSeconds > 0) {
+        idleTimeoutSecondsRef.current = data.idleTimeoutSeconds;
+      }
 
-        setActiveBranch(bv.branch.name);
-        setIsMainBranch(bv.branch.isProtected);
-        setHeadCommitId(bv.headCommit.id);
-        setBranchBaseCommitId(bv.baseCommitId || bv.headCommit.id);
-        setIsDirtyBranch(bv.isDirty);
-        setBehindCount(bv.behindCount);
-        setAheadCount(bv.aheadCount);
-        setDiffFromHead(bv.diffFromHead);
-        setBranches(data.branches);
-        if (data.mergeRequests) setMergeRequests(data.mergeRequests);
+      const ws = data.workspaceState;
+      const bv = data.branchView;
+      ensureOutbox(ws.revision);
 
-        const nextSkillsMap = buildSkillsMapFromBranchView(bv);
-        setSkillsMap(nextSkillsMap);
-        setSkills(
-          Object.entries(nextSkillsMap)
-            .map(([fileName, content]) => ({
-              name: fileName.slice(0, -3),
-              fileName,
-              sizeBytes: new Blob([content]).size,
-              updatedAt: bv.headCommit.createdAt,
-            }))
-            .sort((a, b) => a.fileName.localeCompare(b.fileName, "zh-CN")),
-        );
+      setActiveBranch(bv.branch.name);
+      setIsMainBranch(bv.branch.isProtected);
+      setHeadCommitId(bv.headCommit.id);
+      setBranchBaseCommitId(bv.baseCommitId || bv.headCommit.id);
+      setIsDirtyBranch(bv.isDirty);
+      setBehindCount(bv.behindCount);
+      setAheadCount(bv.aheadCount);
+      setDiffFromHead(bv.diffFromHead);
+      setBranches(data.branches);
+      if (data.mergeRequests) setMergeRequests(data.mergeRequests);
 
-        const snap = bv.snapshot;
-        setStage1Inputs({
-          systemPrompt: snap.stage1SystemPrompt,
-          userPrompt: snap.stage1UserPrompt,
-          fenceData: snap.stage1FenceData,
-          dataSnapshot: snap.stage1DataSnapshot,
-          knowledgeBase: snap.stage1KnowledgeBase,
-          candidateDomains: snap.stage1CandidateDomains,
-          outputSchema: snap.stage1OutputSchema,
-        });
+      const nextSkillsMap = buildSkillsMapFromBranchView(bv);
+      setSkillsMap(nextSkillsMap);
+      setSkills(
+        Object.entries(nextSkillsMap)
+          .map(([fileName, content]) => ({
+            name: fileName.slice(0, -3),
+            fileName,
+            sizeBytes: new Blob([content]).size,
+            updatedAt: bv.headCommit.createdAt,
+          }))
+          .sort((a, b) => a.fileName.localeCompare(b.fileName, "zh-CN")),
+      );
 
-        const rt = bv.runtimeState;
-        setStage1Target(ws.stage1Target);
-        setStage1Temp(ws.stage1Temp);
-        setStage1Result((rt.stage1Result as Stage1RunView | null) ?? null);
-        setStage1Error(rt.stage1Error ?? null);
+      const snap = bv.snapshot;
+      setStage1Inputs({
+        systemPrompt: snap.stage1SystemPrompt,
+        userPrompt: snap.stage1UserPrompt,
+        fenceData: snap.stage1FenceData,
+        dataSnapshot: snap.stage1DataSnapshot,
+        knowledgeBase: snap.stage1KnowledgeBase,
+        candidateDomains: snap.stage1CandidateDomains,
+        outputSchema: snap.stage1OutputSchema,
+      });
 
-        setStage2ParallelMode(ws.stage2ParallelMode);
-        setStage2SingleTarget(ws.stage2SingleTarget);
-        setStage2MultiTargets(ws.stage2MultiTargets);
-        setStage2Temp(ws.stage2Temp);
+      const rt = bv.runtimeState;
+      setStage1Target(ws.stage1Target);
+      setStage1Temp(ws.stage1Temp);
+      setStage1Collapsed(Boolean(ws.stage1Collapsed));
+      setStage1Result((rt.stage1Result as Stage1RunView | null) ?? null);
+      setStage1Error(rt.stage1Error ?? null);
 
-        setStage2Locked(rt.stage2Locked);
-        setStage2LockedInputs(rt.stage2LockedInputs);
-        setBranchStage2Templates({
+      setStage2ParallelMode(ws.stage2ParallelMode);
+      setStage2SingleTarget(ws.stage2SingleTarget);
+      setStage2MultiTargets(ws.stage2MultiTargets);
+      setStage2Temp(ws.stage2Temp);
+      setStage2Collapsed(Boolean(ws.stage2Collapsed));
+
+      setStage2Locked(rt.stage2Locked);
+      setStage2LockedInputs(rt.stage2LockedInputs);
+      setBranchStage2Templates({
+        systemPrompt: snap.stage2SystemPrompt,
+        userPrompt: snap.stage2UserPrompt,
+        outputSchema: snap.stage2OutputSchema,
+      });
+      setSyncFence(rt.syncFence);
+      setSyncSnapshot(rt.syncSnapshot);
+      setSkillMatchStatus(rt.skillMatchStatus);
+      setStage2Runs((rt.stage2Runs as Stage2RunItemView[]) ?? []);
+      setStage2LastPrompt(rt.stage2LastPrompt ?? null);
+      setJustSavedGroup(rt.justSavedGroup);
+
+      if (rt.stage2Locked && rt.stage2LockedInputs) {
+        setStage2Inputs(rt.stage2LockedInputs);
+      } else {
+        setStage2Inputs({
+          stage1Result: rt.stage2Stage1Result,
           systemPrompt: snap.stage2SystemPrompt,
           userPrompt: snap.stage2UserPrompt,
+          skillName: rt.stage2SkillName,
+          skillContent: rt.stage2SkillContent,
+          fenceData: rt.syncFence ? snap.stage1FenceData : rt.stage2FenceData,
+          dataSnapshot: rt.syncSnapshot
+            ? snap.stage1DataSnapshot
+            : rt.stage2DataSnapshot,
           outputSchema: snap.stage2OutputSchema,
         });
-        setSyncFence(rt.syncFence);
-        setSyncSnapshot(rt.syncSnapshot);
-        setSkillMatchStatus(rt.skillMatchStatus);
-        setStage2Runs((rt.stage2Runs as Stage2RunItemView[]) ?? []);
-        setStage2LastPrompt(rt.stage2LastPrompt ?? null);
-        setJustSavedGroup(rt.justSavedGroup);
+      }
 
-        if (rt.stage2Locked && rt.stage2LockedInputs) {
-          setStage2Inputs(rt.stage2LockedInputs);
-        } else {
-          setStage2Inputs({
-            stage1Result: rt.stage2Stage1Result,
-            systemPrompt: snap.stage2SystemPrompt,
-            userPrompt: snap.stage2UserPrompt,
-            skillName: rt.stage2SkillName,
-            skillContent: rt.stage2SkillContent,
-            fenceData: rt.syncFence ? snap.stage1FenceData : rt.stage2FenceData,
-            dataSnapshot: rt.syncSnapshot
-              ? snap.stage1DataSnapshot
-              : rt.stage2DataSnapshot,
-            outputSchema: snap.stage2OutputSchema,
-          });
-        }
+      setProviders(data.providers);
+      const serverOverrides = overridesFromServerProviders(data.providers);
+      setOverrides(serverOverrides);
+      setLegacyLocalOverrides(loadProviderOverrides());
+      fetchAllReadyModels(data.providers, serverOverrides);
 
-        setProviders(data.providers);
-        const serverOverrides = overridesFromServerProviders(data.providers);
-        setOverrides(serverOverrides);
-        setLegacyLocalOverrides(loadProviderOverrides());
-        fetchAllReadyModels(data.providers, serverOverrides);
+      setComparisonScope(ws.comparisonUi.scope);
+      setComparisonViewMode(ws.comparisonUi.viewMode);
+      setSelectedGroupId(ws.comparisonUi.selectedGroupId);
+      if (data.groups) {
+        setGroups(data.groups);
+        if (!ws.comparisonUi.selectedGroupId && data.groups[0]) {
+          setSelectedGroupId(data.groups[0].id);
+        }
+      }
 
-        setComparisonScope(ws.comparisonUi.scope);
-        setComparisonViewMode(ws.comparisonUi.viewMode);
-        setSelectedGroupId(ws.comparisonUi.selectedGroupId);
-        if (data.groups) {
-          setGroups(data.groups);
-          if (!ws.comparisonUi.selectedGroupId && data.groups[0]) {
-            setSelectedGroupId(data.groups[0].id);
-          }
-        }
+      if (data.notifications) setNotifications(data.notifications);
+      if (typeof data.unreadCount === "number") setUnreadCount(data.unreadCount);
+      if (data.notificationCursor) setLastSeenSeq(data.notificationCursor.lastSeenSeq);
+      if (data.pendingMainUpdates && data.pendingMainUpdates.length > 0) {
+        setPendingPopupUpdates(data.pendingMainUpdates);
+      }
 
-        if (data.notifications) setNotifications(data.notifications);
-        if (typeof data.unreadCount === "number") setUnreadCount(data.unreadCount);
-        if (data.notificationCursor) setLastSeenSeq(data.notificationCursor.lastSeenSeq);
-        if (data.pendingMainUpdates && data.pendingMainUpdates.length > 0) {
-          setPendingPopupUpdates(data.pendingMainUpdates);
-        }
-
-        if (ws.uiPreferences.theme && ws.uiPreferences.theme !== theme) {
-          setTheme(ws.uiPreferences.theme);
-        }
-        if (ws.uiPreferences.fontSize && ws.uiPreferences.fontSize !== fontSize) {
-          setFontSize(ws.uiPreferences.fontSize as FontSizeLevel);
-        }
-      } finally {
-        setTimeout(() => {
-          applyingHydrationRef.current = false;
-        }, 0);
+      if (ws.uiPreferences.theme && ws.uiPreferences.theme !== theme) {
+        setTheme(ws.uiPreferences.theme);
+      }
+      if (ws.uiPreferences.fontSize && ws.uiPreferences.fontSize !== fontSize) {
+        setFontSize(ws.uiPreferences.fontSize as FontSizeLevel);
       }
     },
     [ensureOutbox, fetchAllReadyModels, fontSize, setFontSize, setTheme, theme],
   );
 
   const loadBootstrap = React.useCallback(async () => {
+    const seq = ++bootstrapSeqRef.current;
     try {
       const res = await fetch("/api/workspace/bootstrap");
+      if (seq !== bootstrapSeqRef.current) return false;
       if (res.status === 401) {
         const data = await res.json();
+        if (seq !== bootstrapSeqRef.current) return false;
         resetClientWorkspaceState();
         setAuthUser(null);
         if (data.errorCode === "SESSION_EXPIRED") {
@@ -684,15 +708,18 @@ export function StudioWorkspace() {
         return false;
       }
       const data = await res.json();
+      if (seq !== bootstrapSeqRef.current) return false;
       if (data.ok) {
         applyBootstrapData(data);
         return true;
       }
       return false;
     } finally {
-      setBooting(false);
+      if (seq === bootstrapSeqRef.current) {
+        setBooting(false);
+      }
     }
-  }, [applyBootstrapData]);
+  }, [applyBootstrapData, resetClientWorkspaceState]);
 
   React.useEffect(() => {
     void loadBootstrap();
@@ -700,10 +727,12 @@ export function StudioWorkspace() {
 
   const refreshGroups = React.useCallback(
     async (scope = comparisonScope, branch = activeBranch) => {
+      const seq = ++groupsSeqRef.current;
       const res = await fetch(
         `/api/experiments?scope=${encodeURIComponent(scope)}&branch=${encodeURIComponent(branch)}`,
       );
       const data = await res.json();
+      if (seq !== groupsSeqRef.current) return;
       if (handleIf401(res, data)) return;
       if (data.ok && Array.isArray(data.groups)) {
         setGroups(data.groups);
@@ -721,12 +750,12 @@ export function StudioWorkspace() {
       revision: outboxRef.current?.getStatus().revision ?? 1,
       stage1Target,
       stage1Temp,
-      stage1Collapsed: false,
+      stage1Collapsed,
       stage2ParallelMode,
       stage2SingleTarget,
       stage2MultiTargets,
       stage2Temp,
-      stage2Collapsed: false,
+      stage2Collapsed,
       comparisonUi: {
         selectedGroupId,
         scope: comparisonScope,
@@ -789,11 +818,13 @@ export function StudioWorkspace() {
     selectedGroupId,
     skillMatchStatus,
     skillsMap,
+    stage1Collapsed,
     stage1Error,
     stage1Inputs,
     stage1Result,
     stage1Target,
     stage1Temp,
+    stage2Collapsed,
     stage2Inputs,
     stage2LastPrompt,
     stage2Locked,
@@ -826,12 +857,14 @@ export function StudioWorkspace() {
   }, [
     stage1Target,
     stage1Temp,
+    stage1Collapsed,
     stage1Result,
     stage1Error,
     stage2ParallelMode,
     stage2SingleTarget,
     stage2MultiTargets,
     stage2Temp,
+    stage2Collapsed,
     stage2Locked,
     syncFence,
     syncSnapshot,
@@ -845,6 +878,26 @@ export function StudioWorkspace() {
     fontSize,
   ]);
 
+  // Clear hydration guard after all autosave effects in the hydrated commit finish
+  React.useEffect(() => {
+    if (applyingHydrationRef.current && !booting && authUser) {
+      applyingHydrationRef.current = false;
+    }
+  });
+
+  // Auto-retry retained SyncOutbox edits when connectivity restores
+  React.useEffect(() => {
+    if (!authUser || evictionState.open) return;
+    const handleOnline = () => {
+      const status = outboxRef.current?.getStatus();
+      if (status && status.hasPending && !status.frozen) {
+        void outboxRef.current?.flushNow();
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [authUser, evictionState.open]);
+
   // SSE stream connection
   const authUserId = authUser?.id ?? null;
   const authSessionEpoch = authUser?.sessionEpoch ?? 0;
@@ -852,8 +905,78 @@ export function StudioWorkspace() {
   React.useEffect(() => {
     if (!authUserId || evictionState.open) return;
     let closed = false;
+    let hasConnectedOnce = false;
     let lastErrorProbeAt = 0;
     const es = new EventSource("/api/events/stream");
+
+    const syncLiveMetadataAfterReconnect = () => {
+      void fetch("/api/notifications")
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.ok) {
+            if (Array.isArray(d.notifications)) setNotifications(d.notifications);
+            if (typeof d.unreadCount === "number") setUnreadCount(d.unreadCount);
+            if (d.cursor) setLastSeenSeq(d.cursor.lastSeenSeq);
+          }
+        })
+        .catch(() => {});
+
+      void fetch("/api/vcs/merge-requests")
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.ok && Array.isArray(d.mergeRequests)) {
+            setMergeRequests(d.mergeRequests);
+          }
+        })
+        .catch(() => {});
+
+      void fetch("/api/vcs/branches")
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.ok && Array.isArray(d.branches)) {
+            setBranches(d.branches);
+            const cur = (d.branches as VcsBranchSummary[]).find(
+              (b) => b.name === activeBranchRef.current,
+            );
+            if (cur) {
+              setBehindCount(cur.behindCount);
+              setAheadCount(cur.aheadCount);
+            }
+          }
+        })
+        .catch(() => {});
+
+      if (activeBranchRef.current === "main") {
+        void loadBootstrap();
+      }
+    };
+
+    es.addEventListener("connected", () => {
+      if (!hasConnectedOnce) {
+        hasConnectedOnce = true;
+        return;
+      }
+      void fetch("/api/auth/session")
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (handleIf401(res, data)) {
+            closed = true;
+            es.close();
+            return;
+          }
+          if (data.ok) {
+            if (data.user) setAuthUser(data.user);
+            if (data.session?.expiresAt) {
+              sessionExpiresAtRef.current = data.session.expiresAt as string;
+            }
+            if (Array.isArray(data.pendingMainUpdates) && data.pendingMainUpdates.length > 0) {
+              setPendingPopupUpdates(data.pendingMainUpdates);
+            }
+            syncLiveMetadataAfterReconnect();
+          }
+        })
+        .catch(() => {});
+    });
 
     es.addEventListener("session_evicted", (e) => {
       try {
@@ -931,6 +1054,9 @@ export function StudioWorkspace() {
               }
             }
           });
+        if (activeBranchRef.current === "main") {
+          void loadBootstrap();
+        }
       } catch {
         // ignore
       }
@@ -969,20 +1095,11 @@ export function StudioWorkspace() {
             closed = true;
             es.close();
           } else if (data.ok) {
-            void fetch("/api/vcs/branches")
-              .then((r) => r.json())
-              .then((d) => {
-                if (d.ok && Array.isArray(d.branches)) {
-                  setBranches(d.branches);
-                  const cur = (d.branches as VcsBranchSummary[]).find(
-                    (b) => b.name === activeBranchRef.current,
-                  );
-                  if (cur) {
-                    setBehindCount(cur.behindCount);
-                    setAheadCount(cur.aheadCount);
-                  }
-                }
-              });
+            if (data.user) setAuthUser(data.user);
+            if (Array.isArray(data.pendingMainUpdates) && data.pendingMainUpdates.length > 0) {
+              setPendingPopupUpdates(data.pendingMainUpdates);
+            }
+            syncLiveMetadataAfterReconnect();
           }
         })
         .catch(() => {
@@ -994,7 +1111,7 @@ export function StudioWorkspace() {
       closed = true;
       es.close();
     };
-  }, [authUserId, authSessionEpoch, evictionState.open, handleIf401, resetClientWorkspaceState]);
+  }, [authUserId, authSessionEpoch, evictionState.open, handleIf401, loadBootstrap, resetClientWorkspaceState]);
 
   // 60s throttled activity heartbeat + multi-tab safe passive session expiry probe
   React.useEffect(() => {
@@ -1046,7 +1163,11 @@ export function StudioWorkspace() {
       sessionExpiresAtRef.current = new Date(Date.now() + nextFallbackMs).toISOString();
       scheduleIdleProbe(nextFallbackMs);
       const now = Date.now();
-      if (now - lastSentAt >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
+      const effectiveHeartbeatMs = Math.min(
+        ACTIVITY_HEARTBEAT_INTERVAL_MS,
+        Math.max(5_000, Math.floor((idleTimeoutSecondsRef.current * 1000) / 3)),
+      );
+      if (now - lastSentAt >= effectiveHeartbeatMs) {
         lastSentAt = now;
         void fetch("/api/auth/heartbeat", { method: "POST" }).then(async (res) => {
           const data = await res.json().catch(() => ({}));
@@ -1155,8 +1276,20 @@ export function StudioWorkspace() {
 
     setStage2MultiTargets((prev) => {
       const retained = prev.filter((t) => isTargetAvailable(t));
-      if (retained.length > 0) return retained;
-      return availableTargets.slice(0, 2);
+      if (retained.length > 0) {
+        if (retained.length === prev.length) return prev;
+        return retained;
+      }
+      const next = availableTargets.slice(0, 2);
+      if (
+        next.length === prev.length &&
+        next.every(
+          (t, i) => t.providerId === prev[i]?.providerId && t.modelId === prev[i]?.modelId,
+        )
+      ) {
+        return prev;
+      }
+      return next;
     });
   }, [providers, overrides, remoteModels]);
 
@@ -1178,11 +1311,18 @@ export function StudioWorkspace() {
   // Sync Stage 1 fenceData & dataSnapshot to Stage 2
   React.useEffect(() => {
     if (stage2Locked) return;
-    setStage2Inputs((prev) => ({
-      ...prev,
-      ...(syncFence ? { fenceData: stage1Inputs.fenceData } : {}),
-      ...(syncSnapshot ? { dataSnapshot: stage1Inputs.dataSnapshot } : {}),
-    }));
+    setStage2Inputs((prev) => {
+      const nextFence = syncFence ? stage1Inputs.fenceData : prev.fenceData;
+      const nextSnapshot = syncSnapshot ? stage1Inputs.dataSnapshot : prev.dataSnapshot;
+      if (nextFence === prev.fenceData && nextSnapshot === prev.dataSnapshot) {
+        return prev;
+      }
+      return {
+        ...prev,
+        fenceData: nextFence,
+        dataSnapshot: nextSnapshot,
+      };
+    });
   }, [
     stage1Inputs.fenceData,
     stage1Inputs.dataSnapshot,
@@ -1196,6 +1336,8 @@ export function StudioWorkspace() {
 
   const matchSkillForDomain = React.useCallback(
     async (domain: string, opts?: { preserveManualChoice?: boolean }) => {
+      const seq = ++skillMatchSeqRef.current;
+      const targetBranch = activeBranchRef.current;
       const trimmed = domain.trim();
       if (!trimmed) {
         if (
@@ -1211,9 +1353,12 @@ export function StudioWorkspace() {
       }
       try {
         const res = await fetch(
-          `/api/skills/match?domain=${encodeURIComponent(trimmed)}&branch=${encodeURIComponent(activeBranch)}`,
+          `/api/skills/match?domain=${encodeURIComponent(trimmed)}&branch=${encodeURIComponent(targetBranch)}`,
         );
         const data = await res.json();
+        if (seq !== skillMatchSeqRef.current || activeBranchRef.current !== targetBranch) {
+          return;
+        }
         if (handleIf401(res, data)) return;
         if (data.ok && data.matched && data.skill) {
           setSkillMatchStatus("matched");
@@ -1237,12 +1382,15 @@ export function StudioWorkspace() {
           }));
         }
       } catch {
+        if (seq !== skillMatchSeqRef.current || activeBranchRef.current !== targetBranch) {
+          return;
+        }
         if (!opts?.preserveManualChoice) {
           setSkillMatchStatus("missing");
         }
       }
     },
-    [activeBranch],
+    [handleIf401],
   );
 
   const flushOutboxBeforeMutation = React.useCallback(async () => {
@@ -1438,6 +1586,9 @@ export function StudioWorkspace() {
 
   const handleRunStage1 = async () => {
     if (!stage1Target) return;
+    const runSeq = ++stage1RunSeqRef.current;
+    const runBranch = activeBranchRef.current;
+    const runUserId = authUserRef.current?.id;
     setStage1Running(true);
     setStage1Elapsed(0);
     setStage1Error(null);
@@ -1453,6 +1604,13 @@ export function StudioWorkspace() {
         }),
       });
       const data = await res.json();
+      if (
+        runSeq !== stage1RunSeqRef.current ||
+        activeBranchRef.current !== runBranch ||
+        authUserRef.current?.id !== runUserId
+      ) {
+        return;
+      }
       if (res.status === 401) {
         handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
         return;
@@ -1490,12 +1648,21 @@ export function StudioWorkspace() {
         void matchSkillForDomain(data.result.recommended_domain);
       }
     } catch (err) {
+      if (
+        runSeq !== stage1RunSeqRef.current ||
+        activeBranchRef.current !== runBranch ||
+        authUserRef.current?.id !== runUserId
+      ) {
+        return;
+      }
       setStage1Error({
         errorCode: "NETWORK_ERROR",
         message: err instanceof Error ? err.message : "请求失败",
       });
     } finally {
-      setStage1Running(false);
+      if (runSeq === stage1RunSeqRef.current) {
+        setStage1Running(false);
+      }
     }
   };
 
@@ -1503,6 +1670,9 @@ export function StudioWorkspace() {
     targets: ModelTarget[],
     mergeWithExisting: boolean,
   ) => {
+    const runSeq = ++stage2RunSeqRef.current;
+    const runBranch = activeBranchRef.current;
+    const runUserId = authUserRef.current?.id;
     setStage2Running(true);
     setStage2Elapsed(0);
     setJustSavedGroup(false);
@@ -1518,6 +1688,13 @@ export function StudioWorkspace() {
         }),
       });
       const data = await res.json();
+      if (
+        runSeq !== stage2RunSeqRef.current ||
+        activeBranchRef.current !== runBranch ||
+        authUserRef.current?.id !== runUserId
+      ) {
+        return;
+      }
       if (res.status === 401) {
         handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
         return;
@@ -1554,7 +1731,9 @@ export function StudioWorkspace() {
         setStage2Runs(nextRuns);
       }
     } finally {
-      setStage2Running(false);
+      if (runSeq === stage2RunSeqRef.current) {
+        setStage2Running(false);
+      }
     }
   };
 
@@ -1666,9 +1845,25 @@ export function StudioWorkspace() {
     }));
   };
 
-  const handleSkillsChanged = async (nextSkills: SkillMeta[]) => {
-    setSkills(nextSkills);
-    await loadBootstrap();
+  const handleSkillsChanged = async (
+    nextSkills: SkillMeta[],
+    nextBranchView?: EffectiveBranchView,
+  ) => {
+    if (nextBranchView && nextBranchView.branch.name === activeBranchRef.current) {
+      applyingHydrationRef.current = true;
+      const nextSkillsMap = buildSkillsMapFromBranchView(nextBranchView);
+      setSkills(nextSkills);
+      setSkillsMap(nextSkillsMap);
+      setIsDirtyBranch(Boolean(nextBranchView.isDirty));
+      setDiffFromHead(nextBranchView.diffFromHead ?? EMPTY_DIFF);
+      setHeadCommitId(nextBranchView.headCommit.id);
+      if (nextBranchView.baseCommitId) {
+        setBranchBaseCommitId(nextBranchView.baseCommitId);
+      }
+    } else {
+      setSkills(nextSkills);
+      await loadBootstrap();
+    }
     if (!stage2Locked && stage2Inputs.stage1Result.recommended_domain) {
       void matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain, {
         preserveManualChoice: true,
@@ -1942,6 +2137,8 @@ export function StudioWorkspace() {
           onChangeTemperature={setStage1Temp}
           running={stage1Running}
           elapsedMs={stage1Elapsed}
+          collapsed={stage1Collapsed}
+          onToggleCollapsed={setStage1Collapsed}
           runResult={stage1Result}
           errorState={stage1Error}
           onRun={() => void handleRunStage1()}
@@ -2000,6 +2197,8 @@ export function StudioWorkspace() {
           onChangeTemperature={setStage2Temp}
           running={stage2Running}
           elapsedMs={stage2Elapsed}
+          collapsed={stage2Collapsed}
+          onToggleCollapsed={setStage2Collapsed}
           runs={stage2Runs}
           lastRenderedPrompt={stage2LastPrompt}
           savingComparison={savingComparison}
@@ -2039,7 +2238,8 @@ export function StudioWorkspace() {
         skills={skills}
         activeBranch={activeBranch}
         branchVersionKey={`${activeBranch}:${headCommitId}:${skills.length}`}
-        onSkillsChanged={(next) => void handleSkillsChanged(next)}
+        onBeforeSkillMutation={flushOutboxBeforeMutation}
+        onSkillsChanged={(next, branchView) => void handleSkillsChanged(next, branchView)}
         initialSelectName={skillFocusName}
         readOnlyMain={isMainBranch}
         onRequestNewBranch={() => {
@@ -2086,6 +2286,7 @@ export function StudioWorkspace() {
           await loadBootstrap();
         }}
         onBeforeVcsMutation={flushOutboxBeforeMutation}
+        onCancelPendingSync={() => outboxRef.current?.cancelPending()}
         onRescueConflictBranch={handleRescueConflictBranch}
         onOpenConflictResolver={(ctx) => {
           setConflictError(null);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = (await parseJsonBody(request)) as {
       sourceBranch?: string;
       title?: string;
@@ -26,9 +26,11 @@ export async function POST(request: Request) {
       autoCommitMessage?: string;
       discardDraft?: boolean;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
     const mergeRequest = container.vcs.createMergeRequest({
       userId: ctx.userId,
+      sessionId: ctx.sessionId,
       username: ctx.username,
       sourceBranch: body.sourceBranch ?? "",
       title: body.title ?? "",

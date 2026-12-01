@@ -11,7 +11,11 @@ export const runtime = "nodejs";
 export async function POST(request: Request) {
   try {
     const token = extractSessionToken(request);
-    getAppContainer().identity.logout(token);
+    const container = getAppContainer();
+    const sessionId = container.identity.logout(token);
+    if (sessionId) {
+      container.sseHub.closeSession(sessionId);
+    }
     const response = NextResponse.json({ ok: true });
     response.headers.set(
       "Set-Cookie",

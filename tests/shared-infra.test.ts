@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SqliteExperimentRepository } from "@/lib/server/experiment-repository";
+import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
 import { AppError, isAppError } from "@/shared/errors";
 import { InMemoryEventBus, type DomainEvent } from "@/shared/event-bus";
 import { Aes256GcmCipher, maskApiKey, resolveAppSecretKey } from "@/shared/secret-cipher";
@@ -225,5 +227,62 @@ describe("shared infrastructure", () => {
     const err = new AppError("DB_BUSY_RETRY", "busy", 503);
     expect(isAppError(err)).toBe(true);
     expect(err.status).toBe(503);
+  });
+
+  it("maps real two-connection SQLITE_BUSY to 503 DB_BUSY_RETRY in UnitOfWork & ExperimentRepository (I4/I5)", async () => {
+    const dbPath = path.join(tmpDir, "busy.db");
+    const db1 = openSqliteDatabase(dbPath);
+    const db2 = openSqliteDatabase(dbPath);
+    try {
+      runMigrations(db1);
+      db2.exec("PRAGMA busy_timeout = 10;");
+      const uow2 = new SqliteDatabaseManager(db2);
+      const expRepo2 = new SqliteExperimentRepository(db2, uow2);
+
+      // Hold write lock on db1
+      db1.exec("BEGIN IMMEDIATE");
+      try {
+        expect(() =>
+          uow2.runInWriteTransaction(() => {
+            db2.prepare("DELETE FROM users WHERE id = 'none'").run();
+          }),
+        ).toThrowError(AppError);
+
+        await expect(
+          expRepo2.saveRuns(
+            { tenantId: "default", workspaceId: "default", actorId: "u1", roles: ["branch_editor"] },
+            {
+              inputHash: "busy-hash",
+              stage1Inputs: DEFAULT_STAGE1_INPUTS,
+              stage1Output: {
+                thinking_process: "t",
+                recommended_scene: "s",
+                recommended_domain: "d",
+              },
+              stage2Inputs: {
+                stage1Result: {
+                  thinking_process: "t",
+                  recommended_scene: "s",
+                  recommended_domain: "d",
+                },
+                systemPrompt: DEFAULT_STAGE2_PROMPT.systemPrompt,
+                userPrompt: DEFAULT_STAGE2_PROMPT.userPrompt,
+                skillName: null,
+                skillContent: "",
+                fenceData: "{}",
+                dataSnapshot: "{}",
+                outputSchema: "{}",
+              },
+              runs: [],
+            },
+          ),
+        ).rejects.toMatchObject({ code: "DB_BUSY_RETRY", status: 503 });
+      } finally {
+        db1.exec("ROLLBACK");
+      }
+    } finally {
+      db2.close();
+      db1.close();
+    }
   });
 });

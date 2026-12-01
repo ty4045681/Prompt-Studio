@@ -305,19 +305,47 @@ export function findLowestCommonAncestor(params: {
     }
   }
 
-  const visitedB = new Set<string>();
-  const queueB: string[] = [commitB];
-  while (queueB.length > 0) {
-    const curr = queueB.shift()!;
-    if (ancestorsA.has(curr)) return curr;
-    if (visitedB.has(curr)) continue;
-    visitedB.add(curr);
-    for (const p of getParents(curr)) {
-      if (!visitedB.has(p)) queueB.push(p);
+  // BFS from commitB to collect all common ancestors along with shortest BFS distance
+  const depthB = new Map<string, number>();
+  const bfsQueue: Array<{ id: string; depth: number }> = [{ id: commitB, depth: 0 }];
+  while (bfsQueue.length > 0) {
+    const { id, depth } = bfsQueue.shift()!;
+    if (depthB.has(id)) continue;
+    depthB.set(id, depth);
+    for (const p of getParents(id)) {
+      if (!depthB.has(p)) {
+        bfsQueue.push({ id: p, depth: depth + 1 });
+      }
     }
   }
 
-  return commitA;
+  const common = Array.from(depthB.keys()).filter((id) => ancestorsA.has(id));
+  if (common.length === 0) return commitA;
+  if (common.length === 1) return common[0];
+
+  // Eliminate any common ancestor that is a proper ancestor of another common ancestor
+  const commonSet = new Set(common);
+  const dominated = new Set<string>();
+  for (const candidate of common) {
+    const visited = new Set<string>([candidate]);
+    const stack = [...getParents(candidate)];
+    while (stack.length > 0) {
+      const parent = stack.pop()!;
+      if (visited.has(parent)) continue;
+      visited.add(parent);
+      if (commonSet.has(parent)) {
+        dominated.add(parent);
+      }
+      for (const gp of getParents(parent)) {
+        if (!visited.has(gp)) stack.push(gp);
+      }
+    }
+  }
+
+  const lowest = common.filter((id) => !dominated.has(id));
+  if (lowest.length === 0) return common[0];
+  lowest.sort((a, b) => (depthB.get(a) ?? 0) - (depthB.get(b) ?? 0));
+  return lowest[0];
 }
 
 export function threeWayMergeSnapshots(

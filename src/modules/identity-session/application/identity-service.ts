@@ -216,7 +216,11 @@ export class IdentityService {
     });
 
     for (const ev of postCommitEvents) {
-      this.eventBus.publish(ev);
+      try {
+        this.eventBus.publish(ev);
+      } catch (err) {
+        console.error("[IdentityService] Failed publishing login event:", err);
+      }
     }
 
     return txResult;
@@ -278,15 +282,40 @@ export class IdentityService {
     const nowIso = now.toISOString();
 
     if (session.status === "expired" || session.expiresAt <= nowIso) {
+      let postExpiredEvent: DomainEvent | null = null;
       if (session.status === "active") {
         this.uow.runInWriteTransaction(() => {
+          const latestSession = this.store.findSessionByTokenHash(tokenHash);
+          if (!latestSession || latestSession.status !== "active") {
+            return;
+          }
           this.store.clearUserActiveSessionIfMatches({
             userId: user.id,
             sessionId: session.id,
             updatedAt: nowIso,
           });
           this.store.updateSessionStatus(session.id, "expired");
+          const payload = { userId: user.id, targetSessionId: session.id };
+          this.store.insertDomainEvent({
+            eventType: "SessionExpiredEvent",
+            targetUserId: user.id,
+            targetSessionId: session.id,
+            payloadJson: JSON.stringify(payload),
+            createdAt: nowIso,
+          });
+          postExpiredEvent = {
+            type: "SessionExpiredEvent",
+            occurredAt: nowIso,
+            payload,
+          };
         });
+      }
+      if (postExpiredEvent) {
+        try {
+          this.eventBus.publish(postExpiredEvent);
+        } catch (err) {
+          console.error("[IdentityService] Failed publishing SessionExpiredEvent:", err);
+        }
       }
       throw new AppError("SESSION_EXPIRED", "超过 1 小时无操作，已自动登出", 401);
     }
@@ -317,13 +346,13 @@ export class IdentityService {
     return auth.session;
   }
 
-  logout(rawToken: string | undefined | null, now = new Date()): void {
-    if (!rawToken || !rawToken.trim()) return;
+  logout(rawToken: string | undefined | null, now = new Date()): string | null {
+    if (!rawToken || !rawToken.trim()) return null;
     const tokenHash = hashSessionToken(rawToken.trim());
     const nowIso = now.toISOString();
-    this.uow.runInWriteTransaction(() => {
+    return this.uow.runInWriteTransaction(() => {
       const session = this.store.findSessionByTokenHash(tokenHash);
-      if (!session) return;
+      if (!session) return null;
       this.store.clearUserActiveSessionIfMatches({
         userId: session.userId,
         sessionId: session.id,
@@ -332,6 +361,7 @@ export class IdentityService {
       if (session.status === "active") {
         this.store.updateSessionStatus(session.id, "logged_out");
       }
+      return session.id;
     });
   }
 
@@ -366,7 +396,11 @@ export class IdentityService {
     });
 
     for (const ev of expiredEvents) {
-      this.eventBus.publish(ev);
+      try {
+        this.eventBus.publish(ev);
+      } catch (err) {
+        console.error("[IdentityService] Failed publishing SessionExpiredEvent:", err);
+      }
     }
     return count;
   }

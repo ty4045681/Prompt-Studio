@@ -89,11 +89,40 @@ export function ProviderConfigSheet({
 
   const wasOpenRef = React.useRef(false);
   const dirtyRef = React.useRef(false);
+  const draftRef = React.useRef<ProviderUserOverridesMap>(overrides);
+  const clearedRef = React.useRef<Partial<Record<ProviderId, boolean>>>({});
+  const persistQueueRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
+
+  const setDraftSynced = (
+    updater:
+      | ProviderUserOverridesMap
+      | ((prev: ProviderUserOverridesMap) => ProviderUserOverridesMap),
+  ) => {
+    const next =
+      typeof updater === "function" ? updater(draftRef.current) : updater;
+    draftRef.current = next;
+    setDraft(next);
+    return next;
+  };
+
+  const setClearedSynced = (
+    updater:
+      | Partial<Record<ProviderId, boolean>>
+      | ((
+          prev: Partial<Record<ProviderId, boolean>>,
+        ) => Partial<Record<ProviderId, boolean>>),
+  ) => {
+    const next =
+      typeof updater === "function" ? updater(clearedRef.current) : updater;
+    clearedRef.current = next;
+    setClearedKeyProviders(next);
+    return next;
+  };
 
   React.useEffect(() => {
     if (open && !wasOpenRef.current) {
-      setDraft(overrides);
-      setClearedKeyProviders({});
+      setDraftSynced(overrides);
+      setClearedSynced({});
       setValidationErrors({});
       setSaveFeedback(null);
       dirtyRef.current = false;
@@ -103,10 +132,10 @@ export function ProviderConfigSheet({
 
   const anyLoading = providers.some((p) => remoteModels[p.id]?.loading);
 
-  const persistNow = async (
+  const executePersist = async (
     nextMap: ProviderUserOverridesMap,
     nextCleared: Partial<Record<ProviderId, boolean>>,
-  ) => {
+  ): Promise<boolean> => {
     setSaving(true);
     setSaveFeedback(null);
     try {
@@ -120,7 +149,7 @@ export function ProviderConfigSheet({
         setSaveFeedback({ type: "error", text: res.message ?? "保存渠道配置失败" });
       } else {
         dirtyRef.current = false;
-        setDraft((prev) => {
+        setDraftSynced((prev) => {
           const updated: ProviderUserOverridesMap = { ...prev };
           for (const [pid, submittedCfg] of Object.entries(nextMap)) {
             const k = pid as ProviderId;
@@ -134,7 +163,7 @@ export function ProviderConfigSheet({
           }
           return updated;
         });
-        setClearedKeyProviders((prev) => {
+        setClearedSynced((prev) => {
           const remaining: Partial<Record<ProviderId, boolean>> = {};
           for (const [pid, flag] of Object.entries(prev)) {
             if (flag && !nextCleared[pid as ProviderId]) {
@@ -149,6 +178,14 @@ export function ProviderConfigSheet({
     } finally {
       setSaving(false);
     }
+  };
+
+  const persistNow = (): Promise<boolean> => {
+    const nextRun = persistQueueRef.current
+      .catch(() => false)
+      .then(() => executePersist(draftRef.current, clearedRef.current));
+    persistQueueRef.current = nextRun;
+    return nextRun;
   };
 
   const validateProvider = (
@@ -183,11 +220,10 @@ export function ProviderConfigSheet({
     dirtyRef.current = true;
     const nextCleared =
       patch.apiKey !== undefined && patch.apiKey.trim().length > 0
-        ? { ...clearedKeyProviders, [provider.id]: false }
-        : clearedKeyProviders;
-    setClearedKeyProviders(nextCleared);
+        ? setClearedSynced((prev) => ({ ...prev, [provider.id]: false }))
+        : clearedRef.current;
 
-    setDraft((prev) => {
+    setDraftSynced((prev) => {
       const current = prev[provider.id] ?? { customModels: [] };
       const updated = { ...current, ...patch };
       const nextMap = { ...prev, [provider.id]: updated };
@@ -198,81 +234,88 @@ export function ProviderConfigSheet({
 
   const handleFieldBlur = async (provider: ProviderPublicInfo) => {
     if (!dirtyRef.current) return;
-    if (!validateProvider(provider, draft, clearedKeyProviders)) return;
-    const ok = await persistNow(draft, clearedKeyProviders);
-    if (ok && isProviderReady(provider, draft, clearedKeyProviders)) {
-      onFetchModels(provider.id, draft);
+    if (!validateProvider(provider, draftRef.current, clearedRef.current)) return;
+    const ok = await persistNow();
+    if (ok && isProviderReady(provider, draftRef.current, clearedRef.current)) {
+      onFetchModels(provider.id, draftRef.current);
     }
   };
 
   const addCustomModel = async (provider: ProviderPublicInfo) => {
     const modelId = (newModelInputs[provider.id] ?? "").trim();
     if (!modelId) return;
-    const current = draft[provider.id] ?? { customModels: [] };
+    const current = draftRef.current[provider.id] ?? { customModels: [] };
     if (current.customModels.includes(modelId)) {
       setNewModelInputs((prev) => ({ ...prev, [provider.id]: "" }));
       return;
     }
-    const nextMap = {
-      ...draft,
-      [provider.id]: {
-        ...current,
-        customModels: [...current.customModels, modelId],
-      },
-    };
-    setDraft(nextMap);
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: cur.customModels.includes(modelId)
+            ? cur.customModels
+            : [...cur.customModels, modelId],
+        },
+      };
+    });
     setNewModelInputs((prev) => ({ ...prev, [provider.id]: "" }));
-    if (validateProvider(provider, nextMap, clearedKeyProviders)) {
-      await persistNow(nextMap, clearedKeyProviders);
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
     }
   };
 
   const removeCustomModel = async (provider: ProviderPublicInfo, modelId: string) => {
-    const current = draft[provider.id] ?? { customModels: [] };
-    const nextMap = {
-      ...draft,
-      [provider.id]: {
-        ...current,
-        customModels: current.customModels.filter((m) => m !== modelId),
-      },
-    };
-    setDraft(nextMap);
-    if (validateProvider(provider, nextMap, clearedKeyProviders)) {
-      await persistNow(nextMap, clearedKeyProviders);
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: cur.customModels.filter((m) => m !== modelId),
+        },
+      };
+    });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
     }
   };
 
   const toggleModelFromRemote = async (provider: ProviderPublicInfo, modelId: string) => {
-    const current = draft[provider.id] ?? { customModels: [] };
-    const exists = current.customModels.includes(modelId);
-    const nextModels = exists
-      ? current.customModels.filter((m) => m !== modelId)
-      : [...current.customModels, modelId];
-    const nextMap = {
-      ...draft,
-      [provider.id]: {
-        ...current,
-        customModels: nextModels,
-      },
-    };
-    setDraft(nextMap);
-    if (validateProvider(provider, nextMap, clearedKeyProviders)) {
-      await persistNow(nextMap, clearedKeyProviders);
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      const exists = cur.customModels.includes(modelId);
+      const nextModels = exists
+        ? cur.customModels.filter((m) => m !== modelId)
+        : [...cur.customModels, modelId];
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: nextModels,
+        },
+      };
+    });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
     }
   };
 
   const clearProviderOverride = async (provider: ProviderPublicInfo) => {
-    const nextCleared = { ...clearedKeyProviders, [provider.id]: true };
-    setClearedKeyProviders(nextCleared);
-    const nextMap = { ...draft };
-    delete nextMap[provider.id];
-    setDraft(nextMap);
+    setClearedSynced((prev) => ({ ...prev, [provider.id]: true }));
+    setDraftSynced((prev) => {
+      const nextMap = { ...prev };
+      delete nextMap[provider.id];
+      return nextMap;
+    });
     setValidationErrors((errs) => {
       const copy = { ...errs };
       delete copy[provider.id];
       return copy;
     });
-    await persistNow(nextMap, nextCleared);
+    await persistNow();
   };
 
   return (
@@ -296,7 +339,7 @@ export function ProviderConfigSheet({
               type="button"
               size="sm"
               disabled={saving || Object.keys(validationErrors).length > 0}
-              onClick={() => void persistNow(draft, clearedKeyProviders)}
+              onClick={() => void persistNow()}
               className="h-8 gap-1.5 px-3 text-xs"
             >
               {saving ? (

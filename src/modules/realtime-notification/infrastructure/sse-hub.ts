@@ -148,32 +148,35 @@ export class SseHub {
 
         // Replay missed domain events BEFORE emitting connected event id so clients
         // never advance Last-Event-ID past unreplayed events.
+        const REPLAY_LIMIT = 200;
+        const snapshotMaxId = this.notificationService.getLatestDomainEventId();
+        let connectedId = snapshotMaxId;
         const parsedLastId = params.lastEventId ? Number(params.lastEventId) : NaN;
         if (Number.isFinite(parsedLastId) && parsedLastId >= 0) {
-          const missed = this.notificationService.listDomainEventsSince(parsedLastId);
+          const missed = this.notificationService.listDomainEventsSince(
+            parsedLastId,
+            { userId: params.userId, sessionId: params.sessionId },
+            REPLAY_LIMIT,
+          );
           for (const row of missed) {
-            if (
-              row.targetSessionId &&
-              row.targetSessionId !== params.sessionId
-            ) {
-              continue;
-            }
-            if (
-              row.targetUserId &&
-              row.targetUserId !== params.userId
-            ) {
-              continue;
-            }
             const mapped = this.mapStoredDomainEvent(row.id, row.eventType, row.payloadJson);
             if (mapped) {
               this.sendToConnection(activeConn, mapped);
             }
           }
+          if (missed.length >= REPLAY_LIMIT) {
+            connectedId = missed[missed.length - 1].id;
+          } else {
+            connectedId = Math.max(
+              snapshotMaxId,
+              parsedLastId,
+              missed.length > 0 ? missed[missed.length - 1].id : 0,
+            );
+          }
         }
 
-        const latestId = this.notificationService.getLatestDomainEventId();
         this.sendToConnection(activeConn, {
-          id: String(latestId),
+          id: String(connectedId),
           event: "connected",
           data: { connectedAt: new Date().toISOString() },
         });
@@ -292,6 +295,21 @@ export class SseHub {
         } else {
           this.connectionsBySession.set(conn.sessionId, remaining);
         }
+      }
+    }
+  }
+
+  closeSession(sessionId: string): void {
+    const list = this.connectionsBySession.get(sessionId);
+    if (!list) return;
+    this.connectionsBySession.delete(sessionId);
+    for (const conn of list) {
+      conn.closed = true;
+      clearInterval(conn.heartbeatTimer);
+      try {
+        conn.controller.close();
+      } catch {
+        // stream already closed
       }
     }
   }

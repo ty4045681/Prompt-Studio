@@ -93,14 +93,19 @@ export async function POST(request: Request) {
             branchName,
             fileName,
             file.text,
+            ctx.sessionId,
           );
           uploaded.push({ name: saved.name, fileName: saved.fileName });
         } catch (err) {
+          const errCode =
+            err && typeof err === "object" && "code" in err
+              ? (err as { code?: string }).code
+              : undefined;
           if (
-            err &&
-            typeof err === "object" &&
-            "code" in err &&
-            (err as { code?: string }).code === "PROTECTED_BRANCH"
+            errCode === "PROTECTED_BRANCH" ||
+            errCode === "SESSION_EVICTED" ||
+            errCode === "SESSION_EXPIRED" ||
+            errCode === "AUTH_REQUIRED"
           ) {
             throw err;
           }
@@ -155,6 +160,7 @@ export async function POST(request: Request) {
       branchName,
       fileName,
       parsed.data.content,
+      ctx.sessionId,
     );
     const skills = container.vcs.listSkillsForBranch(ctx.userId, branchName);
     const branchView = container.vcs.getEffectiveBranchView(ctx.userId, branchName);

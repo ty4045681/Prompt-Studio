@@ -137,4 +137,62 @@ describe("SyncOutbox", () => {
     await vi.advanceTimersByTimeAsync(1200);
     expect(sent).toHaveLength(0);
   });
+
+  it("invalidates stale in-flight responses via epoch on resetRevision and retains failed payloads on network errors (C3)", async () => {
+    let resolveStale!: (val: { ok: false; errorCode: "WORKSPACE_REVISION_CONFLICT"; message: string; currentRevision: number }) => void;
+    const sent: Array<{ revision: number; text: string }> = [];
+    let callCount = 0;
+
+    const outbox = new SyncOutbox<DummyPayload>({
+      initialRevision: 5,
+      sender: ({ expectedRevision, payload }) => {
+        callCount++;
+        sent.push({ revision: expectedRevision, text: payload.text });
+        if (callCount === 1) {
+          return new Promise((res) => {
+            resolveStale = res;
+          });
+        }
+        if (payload.text === "fail-network") {
+          return Promise.reject(new Error("network down"));
+        }
+        return Promise.resolve({ ok: true, revision: expectedRevision + 1 });
+      },
+    });
+
+    // Start in-flight save on old branch with revision 5
+    const pStale = outbox.flushNow({ text: "old-branch-payload" });
+    expect(sent).toEqual([{ revision: 5, text: "old-branch-payload" }]);
+
+    // User switches branch / loads bootstrap -> resetRevision(7)
+    outbox.resetRevision(7);
+
+    // Old in-flight returns 409 currentRevision=7 -> MUST NOT retry old-branch-payload with revision 7!
+    resolveStale({
+      ok: false,
+      errorCode: "WORKSPACE_REVISION_CONFLICT",
+      message: "conflict",
+      currentRevision: 7,
+    });
+    await pStale;
+    expect(sent).toHaveLength(1);
+    expect(outbox.getStatus().revision).toBe(7);
+
+    // Network error retains payload so subsequent flushNow() retries it cleanly
+    await outbox.flushNow({ text: "fail-network" });
+    expect(outbox.getStatus().hasPending).toBe(true);
+    expect(outbox.getStatus().lastError).toBe("network down");
+
+    // Reconnect flush retries the retained payload without losing edits
+    await outbox.flushNow({ text: "recovered-payload" });
+    expect(outbox.getStatus().hasPending).toBe(false);
+    expect(outbox.getStatus().revision).toBe(8);
+
+    // cancelPending clears debounced timer without freezing
+    outbox.scheduleDebounced({ text: "discarded-draft" });
+    expect(outbox.getStatus().hasPending).toBe(true);
+    outbox.cancelPending();
+    expect(outbox.getStatus().hasPending).toBe(false);
+    expect(outbox.getStatus().frozen).toBe(false);
+  });
 });

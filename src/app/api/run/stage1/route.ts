@@ -8,6 +8,7 @@ import {
   resolveProviderCredentials,
 } from "@/lib/server/llm-gateway";
 import {
+  assertHasSessionCookie,
   requireRequestContext,
   resolveEffectiveUserCredentials,
 } from "@/lib/server/request-context";
@@ -17,8 +18,9 @@ export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = await parseJsonBody(request);
+    const ctx = requireRequestContext(request, { touchActivity: true });
 
     const parsedReq = Stage1RunRequestSchema.safeParse(body);
     if (!parsedReq.success) {
