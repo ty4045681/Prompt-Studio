@@ -1,0 +1,10 @@
+node_modules/
+.next/
+.env
+data/studio.db*
+data/.secret.key
+.superpowers/
+.worktrees/
+tsconfig.tsbuildinfo
+*.log
+.DS_Store

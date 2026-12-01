@@ -1,0 +1,168 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f6f8fc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #eef2f7;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --accent: #eff6ff;
+  --accent-foreground: #1e40af;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --ring: #2563eb;
+  --radius: 0.875rem;
+
+  --stage1: #2563eb;
+  --stage1-soft: #eff6ff;
+  --stage1-border: #bfdbfe;
+  --stage1-fg: #1d4ed8;
+
+  --stage2: #0d9488;
+  --stage2-soft: #f0fdfa;
+  --stage2-border: #99f6e4;
+  --stage2-fg: #0f766e;
+
+  --editor-bg: #f8fafc;
+  --editor-readonly-bg: #f1f5f9;
+
+  --app-font-size: 14px;
+  --editor-font-size: 13px;
+  --editor-gutter-size: 11px;
+}
+
+html[data-font-size="sm"] {
+  --app-font-size: 13px;
+  --editor-font-size: 12px;
+  --editor-gutter-size: 11px;
+}
+
+html[data-font-size="md"] {
+  --app-font-size: 14px;
+  --editor-font-size: 13px;
+  --editor-gutter-size: 11px;
+}
+
+html[data-font-size="lg"] {
+  --app-font-size: 16px;
+  --editor-font-size: 15px;
+  --editor-gutter-size: 12px;
+}
+
+html[data-font-size="xl"] {
+  --app-font-size: 18px;
+  --editor-font-size: 17px;
+  --editor-gutter-size: 13px;
+}
+
+.dark {
+  --background: #0b1120;
+  --foreground: #f1f5f9;
+  --card: #111827;
+  --card-foreground: #f1f5f9;
+  --popover: #111827;
+  --popover-foreground: #f1f5f9;
+  --primary: #3b82f6;
+  --primary-foreground: #ffffff;
+  --secondary: #1e293b;
+  --secondary-foreground: #f1f5f9;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --accent: #172554;
+  --accent-foreground: #bfdbfe;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: #1e293b;
+  --input: #334155;
+  --ring: #60a5fa;
+
+  --stage1: #3b82f6;
+  --stage1-soft: #172554;
+  --stage1-border: #1d4ed8;
+  --stage1-fg: #93c5fd;
+
+  --stage2: #14b8a6;
+  --stage2-soft: #042f2e;
+  --stage2-border: #0f766e;
+  --stage2-fg: #5eead4;
+
+  --editor-bg: #0f172a;
+  --editor-readonly-bg: #162033;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-lg: var(--radius);
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  font-size: var(--app-font-size, 14px);
+  line-height: 1.6;
+}
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family:
+    "Inter",
+    "PingFang SC",
+    "Microsoft YaHei",
+    system-ui,
+    -apple-system,
+    sans-serif;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-size: 1rem;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
