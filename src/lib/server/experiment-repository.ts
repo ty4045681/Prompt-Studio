@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { resolveTokenBreakdown } from "@/lib/token-usage";
+import { AppError } from "@/shared/errors";
+import { openSqliteDatabase, runMigrations } from "@/shared/sqlite-db";
 import type {
   ComparisonGroup,
   ExperimentRun,
@@ -17,14 +18,6 @@ import type {
   Stage2Output,
   TokenUsage,
 } from "@/types/studio";
-
-function loadNodeSqlite(): typeof import("node:sqlite") {
-  const builtin = process.getBuiltinModule?.("node:sqlite") as
-    | typeof import("node:sqlite")
-    | undefined;
-  if (builtin) return builtin;
-  throw new Error("当前 Node.js 运行时不支持内置 node:sqlite 模块");
-}
 
 export interface SaveRunItemInput {
   providerId: ProviderId;
@@ -41,24 +34,55 @@ export interface SaveRunItemInput {
 export interface SaveExperimentsInput {
   inputHash: string;
   title?: string;
+  branchName?: string;
+  baseCommitId?: string | null;
   stage1Inputs: Stage1Inputs;
   stage1Output: Stage1Output;
   stage2Inputs: Stage2Inputs;
   runs: SaveRunItemInput[];
 }
 
+export interface ListGroupsFilter {
+  scope?: "mine" | "branch" | "team";
+  userId?: string;
+  branchName?: string;
+}
+
+export interface ExperimentActorGuard {
+  userId: string;
+  role: "branch_editor" | "main_maintainer";
+}
+
 export interface ExperimentRepository {
-  listGroups(tenantId: string): Promise<ComparisonGroup[]>;
-  getGroup(tenantId: string, inputHash: string): Promise<ComparisonGroup | null>;
+  listGroups(tenantId: string, filter?: ListGroupsFilter): Promise<ComparisonGroup[]>;
+  getGroup(
+    tenantId: string,
+    idOrInputHash: string,
+    ownerUserId?: string,
+  ): Promise<ComparisonGroup | null>;
   saveRuns(ctx: RequestContext, input: SaveExperimentsInput): Promise<ComparisonGroup>;
-  renameGroup(tenantId: string, inputHash: string, title: string): Promise<boolean>;
-  deleteRun(tenantId: string, runId: string): Promise<boolean>;
+  renameGroup(
+    tenantId: string,
+    idOrInputHash: string,
+    title: string,
+    actor?: ExperimentActorGuard,
+  ): Promise<boolean>;
+  deleteRun(
+    tenantId: string,
+    runId: string,
+    actor?: ExperimentActorGuard,
+  ): Promise<boolean>;
 }
 
 interface RawGroupRow {
+  id: string;
   input_hash: string;
   tenant_id: string;
   created_by: string;
+  owner_user_id: string;
+  owner_username?: string | null;
+  branch_name: string;
+  base_commit_id: string | null;
   lifecycle_status: LifecycleStatus;
   published_version: string | null;
   title: string;
@@ -71,6 +95,7 @@ interface RawGroupRow {
 
 interface RawRunRow {
   id: string;
+  group_id: string;
   group_hash: string;
   tenant_id: string;
   created_by: string;
@@ -88,55 +113,21 @@ interface RawRunRow {
 
 export class SqliteExperimentRepository implements ExperimentRepository {
   private readonly db: DatabaseSyncType;
+  private readonly ownsDb: boolean;
 
-  constructor(dbPath = path.join(process.cwd(), "data", "studio.db")) {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const { DatabaseSync } = loadNodeSqlite();
-    this.db = new DatabaseSync(dbPath);
+  constructor(dbOrPath: string | DatabaseSyncType = path.join(process.cwd(), "data", "studio.db")) {
+    if (typeof dbOrPath === "string") {
+      this.db = openSqliteDatabase(dbOrPath);
+      this.ownsDb = true;
+    } else {
+      this.db = dbOrPath;
+      this.ownsDb = false;
+    }
     this.initSchema();
   }
 
   private initSchema(): void {
-    this.db.exec(`
-      PRAGMA foreign_keys = ON;
-      CREATE TABLE IF NOT EXISTS comparison_groups (
-        input_hash TEXT PRIMARY KEY,
-        tenant_id TEXT NOT NULL DEFAULT 'default',
-        created_by TEXT NOT NULL DEFAULT 'local',
-        lifecycle_status TEXT NOT NULL DEFAULT 'draft',
-        published_version TEXT,
-        title TEXT NOT NULL,
-        stage1_inputs_json TEXT NOT NULL,
-        stage1_output_json TEXT NOT NULL,
-        stage2_inputs_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_groups_tenant_updated
-        ON comparison_groups (tenant_id, updated_at DESC);
-
-      CREATE TABLE IF NOT EXISTS experiment_runs (
-        id TEXT PRIMARY KEY,
-        group_hash TEXT NOT NULL,
-        tenant_id TEXT NOT NULL DEFAULT 'default',
-        created_by TEXT NOT NULL DEFAULT 'local',
-        provider_id TEXT NOT NULL,
-        model_id TEXT NOT NULL,
-        temperature REAL NOT NULL,
-        stage1_model TEXT NOT NULL,
-        stage2_output_json TEXT NOT NULL,
-        rendered_prompt_json TEXT NOT NULL,
-        raw_response TEXT NOT NULL,
-        latency_ms INTEGER NOT NULL,
-        usage_json TEXT,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (group_hash) REFERENCES comparison_groups(input_hash) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_runs_group_created
-        ON experiment_runs (group_hash, created_at ASC);
-    `);
+    runMigrations(this.db);
   }
 
   private mapRunRow(row: RawRunRow): ExperimentRun {
@@ -159,10 +150,19 @@ export class SqliteExperimentRepository implements ExperimentRepository {
   }
 
   private mapGroupRow(row: RawGroupRow, runs: ExperimentRun[]): ComparisonGroup {
+    const ownerUsername =
+      row.owner_username?.trim() ||
+      (row.owner_user_id === "legacy" ? "单机历史" : row.created_by);
+
     return {
+      id: row.id,
       inputHash: row.input_hash,
       tenantId: row.tenant_id,
       createdBy: row.created_by,
+      ownerUserId: row.owner_user_id,
+      ownerUsername,
+      branchName: row.branch_name,
+      baseCommitId: row.base_commit_id,
       lifecycleStatus: row.lifecycle_status,
       publishedVersion: row.published_version,
       title: row.title,
@@ -175,38 +175,86 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     };
   }
 
-  async listGroups(tenantId: string): Promise<ComparisonGroup[]> {
+  async listGroups(tenantId: string, filter?: ListGroupsFilter): Promise<ComparisonGroup[]> {
+    const conditions = ["g.tenant_id = ?"];
+    const params: Array<string> = [tenantId];
+
+    if (filter?.scope === "mine" && filter.userId) {
+      conditions.push("g.owner_user_id = ?");
+      params.push(filter.userId);
+    } else if (filter?.scope === "branch" && filter.branchName) {
+      conditions.push("g.branch_name = ?");
+      params.push(filter.branchName);
+    }
+
     const groupRows = this.db
       .prepare(
-        `SELECT * FROM comparison_groups WHERE tenant_id = ? ORDER BY updated_at DESC`,
+        `SELECT g.*, u.display_name AS owner_username
+         FROM comparison_groups g
+         LEFT JOIN users u ON u.id = g.owner_user_id
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY g.updated_at DESC`,
       )
-      .all(tenantId) as unknown as RawGroupRow[];
+      .all(...params) as unknown as RawGroupRow[];
 
     const runStmt = this.db.prepare(
-      `SELECT * FROM experiment_runs WHERE tenant_id = ? AND group_hash = ? ORDER BY created_at ASC`,
+      `SELECT * FROM experiment_runs WHERE tenant_id = ? AND group_id = ? ORDER BY created_at ASC`,
     );
 
     return groupRows.map((g) => {
-      const runs = (runStmt.all(tenantId, g.input_hash) as unknown as RawRunRow[]).map(
-        (r) => this.mapRunRow(r),
+      const runs = (runStmt.all(tenantId, g.id) as unknown as RawRunRow[]).map((r) =>
+        this.mapRunRow(r),
       );
       return this.mapGroupRow(g, runs);
     });
   }
 
-  async getGroup(tenantId: string, inputHash: string): Promise<ComparisonGroup | null> {
-    const groupRow = this.db
-      .prepare(`SELECT * FROM comparison_groups WHERE tenant_id = ? AND input_hash = ?`)
-      .get(tenantId, inputHash) as unknown as RawGroupRow | undefined;
+  async getGroup(
+    tenantId: string,
+    idOrInputHash: string,
+    ownerUserId?: string,
+  ): Promise<ComparisonGroup | null> {
+    let groupRow = this.db
+      .prepare(
+        `SELECT g.*, u.display_name AS owner_username
+         FROM comparison_groups g
+         LEFT JOIN users u ON u.id = g.owner_user_id
+         WHERE g.tenant_id = ? AND g.id = ?`,
+      )
+      .get(tenantId, idOrInputHash) as unknown as RawGroupRow | undefined;
+
+    if (!groupRow && ownerUserId) {
+      groupRow = this.db
+        .prepare(
+          `SELECT g.*, u.display_name AS owner_username
+           FROM comparison_groups g
+           LEFT JOIN users u ON u.id = g.owner_user_id
+           WHERE g.tenant_id = ? AND g.input_hash = ? AND g.owner_user_id = ?
+           ORDER BY g.updated_at DESC LIMIT 1`,
+        )
+        .get(tenantId, idOrInputHash, ownerUserId) as unknown as RawGroupRow | undefined;
+    }
+
+    if (!groupRow) {
+      groupRow = this.db
+        .prepare(
+          `SELECT g.*, u.display_name AS owner_username
+           FROM comparison_groups g
+           LEFT JOIN users u ON u.id = g.owner_user_id
+           WHERE g.tenant_id = ? AND g.input_hash = ?
+           ORDER BY g.updated_at DESC LIMIT 1`,
+        )
+        .get(tenantId, idOrInputHash) as unknown as RawGroupRow | undefined;
+    }
 
     if (!groupRow) return null;
 
     const runs = (
       this.db
         .prepare(
-          `SELECT * FROM experiment_runs WHERE tenant_id = ? AND group_hash = ? ORDER BY created_at ASC`,
+          `SELECT * FROM experiment_runs WHERE tenant_id = ? AND group_id = ? ORDER BY created_at ASC`,
         )
-        .all(tenantId, inputHash) as unknown as RawRunRow[]
+        .all(tenantId, groupRow.id) as unknown as RawRunRow[]
     ).map((r) => this.mapRunRow(r));
 
     return this.mapGroupRow(groupRow, runs);
@@ -218,21 +266,38 @@ export class SqliteExperimentRepository implements ExperimentRepository {
   ): Promise<ComparisonGroup> {
     const now = new Date().toISOString();
     const defaultTitle = `${input.stage1Output.recommended_scene} · ${input.stage1Output.recommended_domain}`;
-    const existing = await this.getGroup(ctx.tenantId, input.inputHash);
+    const ownerUserId = ctx.userId || ctx.actorId || "local";
+    const branchName = input.branchName?.trim() || "main";
+    const creatorLabel = ctx.username || ctx.actorId || "local";
+
+    const existing = this.db
+      .prepare(
+        `SELECT id FROM comparison_groups
+         WHERE tenant_id = ? AND owner_user_id = ? AND branch_name = ? AND input_hash = ?`,
+      )
+      .get(ctx.tenantId, ownerUserId, branchName, input.inputHash) as
+      | { id: string }
+      | undefined;
+
+    const groupId = existing?.id ?? crypto.randomUUID();
 
     if (!existing) {
       this.db
         .prepare(
           `INSERT INTO comparison_groups (
-            input_hash, tenant_id, created_by, lifecycle_status, published_version,
-            title, stage1_inputs_json, stage1_output_json, stage2_inputs_json,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, ?)`,
+            id, input_hash, tenant_id, created_by, owner_user_id, branch_name, base_commit_id,
+            lifecycle_status, published_version, title, stage1_inputs_json, stage1_output_json,
+            stage2_inputs_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', NULL, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
+          groupId,
           input.inputHash,
           ctx.tenantId,
-          ctx.actorId,
+          creatorLabel,
+          ownerUserId,
+          branchName,
+          input.baseCommitId ?? null,
           input.title?.trim() || defaultTitle,
           JSON.stringify(input.stage1Inputs),
           JSON.stringify(input.stage1Output),
@@ -243,25 +308,26 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     } else {
       this.db
         .prepare(
-          `UPDATE comparison_groups SET updated_at = ? WHERE tenant_id = ? AND input_hash = ?`,
+          `UPDATE comparison_groups SET updated_at = ? WHERE tenant_id = ? AND id = ?`,
         )
-        .run(now, ctx.tenantId, input.inputHash);
+        .run(now, ctx.tenantId, groupId);
     }
 
     const insertRun = this.db.prepare(
       `INSERT INTO experiment_runs (
-        id, group_hash, tenant_id, created_by, provider_id, model_id,
+        id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
         temperature, stage1_model, stage2_output_json, rendered_prompt_json,
         raw_response, latency_ms, usage_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     for (const item of input.runs) {
       insertRun.run(
         crypto.randomUUID(),
+        groupId,
         input.inputHash,
         ctx.tenantId,
-        ctx.actorId,
+        creatorLabel,
         item.providerId,
         item.modelId,
         item.temperature,
@@ -275,44 +341,80 @@ export class SqliteExperimentRepository implements ExperimentRepository {
       );
     }
 
-    return (await this.getGroup(ctx.tenantId, input.inputHash))!;
+    return (await this.getGroup(ctx.tenantId, groupId))!;
   }
 
-  async renameGroup(tenantId: string, inputHash: string, title: string): Promise<boolean> {
+  async renameGroup(
+    tenantId: string,
+    idOrInputHash: string,
+    title: string,
+    actor?: ExperimentActorGuard,
+  ): Promise<boolean> {
+    const group = await this.getGroup(tenantId, idOrInputHash, actor?.userId);
+    if (!group) return false;
+    if (
+      actor &&
+      group.ownerUserId !== actor.userId &&
+      group.ownerUserId !== "legacy" &&
+      actor.role !== "main_maintainer"
+    ) {
+      throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以重命名该对比组", 403);
+    }
+
     const res = this.db
       .prepare(
-        `UPDATE comparison_groups SET title = ?, updated_at = ? WHERE tenant_id = ? AND input_hash = ?`,
+        `UPDATE comparison_groups SET title = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
       )
-      .run(title.trim(), new Date().toISOString(), tenantId, inputHash);
+      .run(title.trim(), new Date().toISOString(), tenantId, group.id);
     return Number(res.changes) > 0;
   }
 
-  async deleteRun(tenantId: string, runId: string): Promise<boolean> {
+  async deleteRun(
+    tenantId: string,
+    runId: string,
+    actor?: ExperimentActorGuard,
+  ): Promise<boolean> {
     const existing = this.db
-      .prepare(`SELECT group_hash FROM experiment_runs WHERE tenant_id = ? AND id = ?`)
-      .get(tenantId, runId) as { group_hash: string } | undefined;
+      .prepare(
+        `SELECT r.group_id, g.owner_user_id
+         FROM experiment_runs r
+         JOIN comparison_groups g ON g.id = r.group_id
+         WHERE r.tenant_id = ? AND r.id = ?`,
+      )
+      .get(tenantId, runId) as { group_id: string; owner_user_id: string } | undefined;
 
     if (!existing) return false;
+
+    if (
+      actor &&
+      existing.owner_user_id !== actor.userId &&
+      existing.owner_user_id !== "legacy" &&
+      actor.role !== "main_maintainer"
+    ) {
+      throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以删除该对比记录", 403);
+    }
 
     this.db
       .prepare(`DELETE FROM experiment_runs WHERE tenant_id = ? AND id = ?`)
       .run(tenantId, runId);
 
     const remaining = this.db
-      .prepare(`SELECT COUNT(*) as cnt FROM experiment_runs WHERE tenant_id = ? AND group_hash = ?`)
-      .get(tenantId, existing.group_hash) as { cnt: number };
+      .prepare(`SELECT COUNT(*) as cnt FROM experiment_runs WHERE tenant_id = ? AND group_id = ?`)
+      .get(tenantId, existing.group_id) as { cnt: number };
 
     if (remaining.cnt === 0) {
       this.db
-        .prepare(`DELETE FROM comparison_groups WHERE tenant_id = ? AND input_hash = ?`)
-        .run(tenantId, existing.group_hash);
+        .prepare(`DELETE FROM comparison_groups WHERE tenant_id = ? AND id = ?`)
+        .run(tenantId, existing.group_id);
     }
 
     return true;
   }
 
   close(): void {
-    this.db.close();
+    if (this.ownsDb) {
+      this.db.close();
+    }
   }
 }
 

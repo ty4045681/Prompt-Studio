@@ -1,0 +1,349 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
+import { computeStage2InputHash } from "@/lib/prompt-engine";
+import { createAppContainer } from "@/shared/app-container";
+import { AppError } from "@/shared/errors";
+import type { Stage1Output, Stage2Inputs, Stage2Output } from "@/types/studio";
+
+describe("workspace-sync and app-container", () => {
+  let tmpDir: string;
+  let dbPath: string;
+  let skillsDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-sync-"));
+    dbPath = path.join(tmpDir, "studio.db");
+    skillsDir = path.join(tmpDir, "skills");
+    fs.mkdirSync(skillsDir, { recursive: true });
+    fs.writeFileSync(path.join(skillsDir, "充电规划域.md"), "# 充电规划", "utf8");
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("enforces session & revision optimistic locking, truncates rawResponse >64KB, and rejects >4MB payloads", () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const loginA = container.identity.login({
+        username: "Alice",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+      const boot = container.workspace.getBootstrapPayload(loginA.user.id);
+      expect(boot.workspaceState.activeBranch).toBe("work/alice");
+      expect(boot.workspaceState.revision).toBe(1);
+
+      const hugeRaw = "x".repeat(70_000);
+      const saved = container.workspace.saveWorkspaceState({
+        userId: loginA.user.id,
+        sessionId: loginA.session.id,
+        expectedRevision: 1,
+        state: {
+          ...boot.workspaceState,
+          stage1Temp: 0.7,
+        },
+        branchRuntimeState: {
+          ...boot.branchView.runtimeState,
+          stage2Runs: [
+            {
+              ok: true,
+              providerId: "openai",
+              modelId: "gpt-4.1",
+              result: {
+                thinking_process: "t",
+                selected_tool: "tool",
+                card_title: "title",
+                card_body: "body",
+                card_buttons: ["ok"],
+                broadcast_text: "voice",
+                urgency_level: "高",
+                reminder_level: "强弹窗",
+              },
+              rawResponse: hugeRaw,
+              latencyMs: 500,
+              usage: null,
+            },
+          ],
+        },
+      });
+      expect(saved.workspaceState.revision).toBe(2);
+      expect(saved.workspaceState.stage1Temp).toBe(0.7);
+      const cachedRun = saved.branchView.runtimeState.stage2Runs[0];
+      expect(cachedRun.ok).toBe(true);
+      if (cachedRun.ok) {
+        expect(cachedRun.rawResponse.length).toBeLessThanOrEqual(65_600);
+        expect(cachedRun.rawResponse.length).toBeGreaterThan(65_000);
+      }
+
+      // Stale revision fails with WORKSPACE_REVISION_CONFLICT
+      try {
+        container.workspace.saveWorkspaceState({
+          userId: loginA.user.id,
+          sessionId: loginA.session.id,
+          expectedRevision: 1,
+          state: saved.workspaceState,
+        });
+        expect.unreachable("should throw WORKSPACE_REVISION_CONFLICT");
+      } catch (err) {
+        expect((err as AppError).code).toBe("WORKSPACE_REVISION_CONFLICT");
+      }
+
+      // Evicted session save fails with SESSION_EVICTED
+      container.identity.login({
+        username: "Alice",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+      try {
+        container.workspace.saveWorkspaceState({
+          userId: loginA.user.id,
+          sessionId: loginA.session.id,
+          expectedRevision: 2,
+          state: saved.workspaceState,
+        });
+        expect.unreachable("should throw SESSION_EVICTED");
+      } catch (err) {
+        expect((err as AppError).code).toBe("SESSION_EVICTED");
+      }
+
+      // Payload > 4MB fails
+      const loginB = container.identity.login({ username: "Alice" });
+      try {
+        container.workspace.saveWorkspaceState({
+          userId: loginB.user.id,
+          sessionId: loginB.session.id,
+          expectedRevision: 2,
+          state: {
+            ...saved.workspaceState,
+            stage1Target: { providerId: "openai", modelId: "m".repeat(4_200_000) },
+          },
+        });
+        expect.unreachable("should throw PAYLOAD_TOO_LARGE");
+      } catch (err) {
+        expect((err as AppError).code).toBe("PAYLOAD_TOO_LARGE");
+      }
+    } finally {
+      container.close();
+    }
+  });
+
+  it("encrypts personal provider keys, masks responses, and preserves keepExistingKey across baseUrl/model updates", () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const login = container.identity.login({
+        username: "Alice",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+
+      const saved = container.workspace.saveUserProviderConfig(login.user.id, {
+        openai: {
+          apiKey: "sk-user-secret-998877",
+          customModels: ["gpt-4.1"],
+        },
+      });
+      const openaiInfo = saved.find((p) => p.id === "openai")!;
+      expect(openaiInfo.hasUserKey).toBe(true);
+      expect(openaiInfo.keyMask).toBe("sk-****8877");
+      expect(JSON.stringify(saved)).not.toContain("sk-user-secret-998877");
+
+      // Update baseUrl and customModels with keepExistingKey: true (Review Focus #2)
+      container.workspace.saveUserProviderConfig(login.user.id, {
+        openai: {
+          keepExistingKey: true,
+          baseUrl: "https://internal-gateway.company.com/v1",
+          customModels: ["gpt-4.1", "gpt-4.1-mini"],
+        },
+      });
+
+      const resolved = container.workspace.resolveServerUserCredentials(login.user.id);
+      expect(resolved.openai?.apiKey).toBe("sk-user-secret-998877");
+      expect(resolved.openai?.baseUrl).toBe("https://internal-gateway.company.com/v1");
+
+      // Setting custom baseUrl on a channel with NO stored key and NO new key throws CUSTOM_BASE_URL_REQUIRES_KEY
+      try {
+        container.workspace.saveUserProviderConfig(login.user.id, {
+          deepseek: {
+            keepExistingKey: true,
+            baseUrl: "https://evil.example.com/v1",
+            customModels: [],
+          },
+        });
+        expect.unreachable("should throw CUSTOM_BASE_URL_REQUIRES_KEY");
+      } catch (err) {
+        expect((err as AppError).code).toBe("CUSTOM_BASE_URL_REQUIRES_KEY");
+      }
+    } finally {
+      container.close();
+    }
+  });
+
+  it("isolates comparison groups by owner & branch and handles concurrent Promise.all writes without SQLITE_BUSY", async () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const alice = container.identity.login({
+        username: "Alice",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+      const bob = container.identity.login({
+        username: "Bob",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+
+      const s1Out: Stage1Output = {
+        thinking_process: "t",
+        recommended_scene: "低电量补能",
+        recommended_domain: "充电规划域",
+      };
+      const s2Inputs: Stage2Inputs = {
+        stage1Result: s1Out,
+        systemPrompt: DEFAULT_STAGE2_PROMPT.systemPrompt,
+        userPrompt: DEFAULT_STAGE2_PROMPT.userPrompt,
+        skillName: "充电规划域.md",
+        skillContent: "# 充电",
+        fenceData: DEFAULT_STAGE1_INPUTS.fenceData,
+        dataSnapshot: DEFAULT_STAGE1_INPUTS.dataSnapshot,
+        outputSchema: DEFAULT_STAGE2_PROMPT.outputSchema,
+      };
+      const s2Out: Stage2Output = {
+        thinking_process: "t2",
+        selected_tool: "charge()",
+        card_title: "充电提醒",
+        card_body: "去充电",
+        card_buttons: ["去"],
+        broadcast_text: "请充电",
+        urgency_level: "高",
+        reminder_level: "强弹窗",
+      };
+      const hash = computeStage2InputHash(s2Inputs);
+
+      await container.experiments.saveRuns(
+        {
+          tenantId: "default",
+          workspaceId: "default",
+          actorId: alice.user.id,
+          userId: alice.user.id,
+          username: alice.user.displayName,
+          sessionId: alice.session.id,
+          role: alice.user.role,
+          roles: [alice.user.role],
+        },
+        {
+          inputHash: hash,
+          branchName: "work/alice",
+          stage1Inputs: DEFAULT_STAGE1_INPUTS,
+          stage1Output: s1Out,
+          stage2Inputs: s2Inputs,
+          runs: [
+            {
+              providerId: "openai",
+              modelId: "gpt-4.1",
+              temperature: 0.2,
+              stage1Model: "openai:gpt-4.1",
+              stage2Output: s2Out,
+              renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
+              rawResponse: "{}",
+              latencyMs: 300,
+              usage: null,
+            },
+          ],
+        },
+      );
+
+      await container.experiments.saveRuns(
+        {
+          tenantId: "default",
+          workspaceId: "default",
+          actorId: bob.user.id,
+          userId: bob.user.id,
+          username: bob.user.displayName,
+          sessionId: bob.session.id,
+          role: bob.user.role,
+          roles: [bob.user.role],
+        },
+        {
+          inputHash: hash,
+          branchName: "work/bob",
+          stage1Inputs: DEFAULT_STAGE1_INPUTS,
+          stage1Output: s1Out,
+          stage2Inputs: s2Inputs,
+          runs: [
+            {
+              providerId: "deepseek",
+              modelId: "deepseek-chat",
+              temperature: 0.2,
+              stage1Model: "deepseek:deepseek-chat",
+              stage2Output: s2Out,
+              renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
+              rawResponse: "{}",
+              latencyMs: 250,
+              usage: null,
+            },
+          ],
+        },
+      );
+
+      const aliceMine = await container.experiments.listGroups("default", {
+        scope: "mine",
+        userId: alice.user.id,
+      });
+      const teamAll = await container.experiments.listGroups("default", { scope: "team" });
+      expect(aliceMine).toHaveLength(1);
+      expect(aliceMine[0].ownerUsername).toBe("Alice");
+      expect(teamAll).toHaveLength(2);
+
+      // Concurrent Promise.all stress across domains
+      const ops = Array.from({ length: 24 }, (_, idx) =>
+        Promise.resolve().then(() => {
+          if (idx % 3 === 0) {
+            container.identity.heartbeat(alice.rawToken);
+          } else if (idx % 3 === 1) {
+            container.vcs.saveSkillForBranch(
+              bob.user.id,
+              "work/bob",
+              "充电规划域.md",
+              `# 并发更新 ${idx}`,
+            );
+          } else {
+            container.workspace.saveUserProviderConfig(alice.user.id, {
+              deepseek: { apiKey: `sk-key-${idx}`, customModels: ["deepseek-chat"] },
+            });
+          }
+        }),
+      );
+      await Promise.all(ops);
+      expect(container.vcs.getSkillForBranch(bob.user.id, "work/bob", "充电规划域.md")).not.toBeNull();
+    } finally {
+      container.close();
+    }
+  });
+});

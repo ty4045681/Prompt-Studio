@@ -15,7 +15,18 @@ export interface RequestContext {
   tenantId: string;
   workspaceId: string;
   actorId: string;
+  userId?: string;
+  username?: string;
+  sessionId?: string;
+  role?: "branch_editor" | "main_maintainer";
   roles: string[];
+}
+
+export interface AuthenticatedRequestContext extends RequestContext {
+  userId: string;
+  username: string;
+  sessionId: string;
+  role: "branch_editor" | "main_maintainer";
 }
 
 export interface ProviderDefinition {
@@ -31,6 +42,10 @@ export interface ProviderPublicInfo {
   name: string;
   hasDefaultKey: boolean;
   defaultBaseUrl: string;
+  hasUserKey?: boolean;
+  keyMask?: string;
+  customBaseUrl?: string;
+  customModels?: string[];
 }
 
 export interface ProviderUserOverride {
@@ -174,9 +189,14 @@ export interface ExperimentRun {
 }
 
 export interface ComparisonGroup {
+  id: string;
   inputHash: string;
   tenantId: string;
   createdBy: string;
+  ownerUserId: string;
+  ownerUsername: string;
+  branchName: string;
+  baseCommitId?: string | null;
   lifecycleStatus: LifecycleStatus;
   publishedVersion?: string | null;
   title: string;
@@ -299,6 +319,8 @@ export const Stage2RunRequestSchema = z.object({
 
 export const SaveExperimentRequestSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
+  branchName: z.string().trim().min(1).max(64).optional(),
+  baseCommitId: z.string().trim().min(1).max(64).optional(),
   stage1Inputs: Stage1InputsSchema,
   stage1Output: Stage1OutputSchema,
   stage2Inputs: Stage2InputsSchema,
