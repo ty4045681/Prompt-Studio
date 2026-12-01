@@ -1,0 +1,1456 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { MAX_SKILL_FILE_BYTES } from "@/lib/constants";
+import { DEFAULT_SKILLS, DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
+import { SkillValidationError, normalizeSkillFileName } from "@/lib/server/skill-repository";
+import {
+  applyConflictResolutions,
+  canonicalizeAssetSnapshot,
+  computeAssetBlobHash,
+  createDefaultBranchRuntimeState,
+  diffAssetSnapshots,
+  findLowestCommonAncestor,
+  snapshotsEqual,
+  threeWayMergeSnapshots,
+} from "@/modules/version-control/domain/diff-merge";
+import {
+  SNAPSHOT_FIELD_DEFS,
+  validateBranchName,
+  type BranchRuntimeState,
+  type ConflictResolutionChoice,
+  type MergeConflictItem,
+  type SnapshotDiff,
+  type SnapshotFieldKey,
+  type VcsBranch,
+  type VcsBranchSummary,
+  type VcsCommit,
+  type VcsMergeRequest,
+  type WorkspaceAssetSnapshot,
+} from "@/modules/version-control/domain/models";
+import { MainSkillDiskMirror } from "@/modules/version-control/infrastructure/main-skill-disk-mirror";
+import type { SqliteVcsRepository } from "@/modules/version-control/infrastructure/sqlite-vcs-repository";
+import { AppError } from "@/shared/errors";
+import type { DomainEvent, EventBus } from "@/shared/event-bus";
+import type { UnitOfWork } from "@/shared/sqlite-db";
+import type { SkillDocument, SkillMatchResult, SkillMeta } from "@/types/studio";
+
+export interface VcsServiceOptions {
+  defaultSkillsDir?: string;
+  syncMainSkillsToDisk?: boolean;
+}
+
+export interface EffectiveBranchView {
+  branch: VcsBranch;
+  headCommit: VcsCommit;
+  baseCommitId: string;
+  snapshot: WorkspaceAssetSnapshot;
+  runtimeState: BranchRuntimeState;
+  isDirty: boolean;
+  diffFromHead: SnapshotDiff;
+  aheadCount: number;
+  behindCount: number;
+}
+
+export interface SyncMergeOutcome {
+  status: "merged" | "already_up_to_date" | "conflict";
+  commit?: VcsCommit;
+  conflicts?: MergeConflictItem[];
+  baseSnapshot?: WorkspaceAssetSnapshot;
+  oursSnapshot?: WorkspaceAssetSnapshot;
+  theirsSnapshot?: WorkspaceAssetSnapshot;
+  draftBaseCommitId?: string;
+}
+
+function slugifyUsernameForBranch(usernameKey: string): string {
+  const cleaned = usernameKey
+    .trim()
+    .replace(/[^a-zA-Z0-9\p{L}_-]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "user";
+}
+
+export class VcsService {
+  private readonly defaultSkillsDir: string;
+  private readonly syncMainSkillsToDisk: boolean;
+  private readonly diskMirror: MainSkillDiskMirror;
+
+  constructor(
+    private readonly repo: SqliteVcsRepository,
+    private readonly uow: UnitOfWork,
+    private readonly eventBus: EventBus,
+    options?: VcsServiceOptions,
+  ) {
+    this.defaultSkillsDir =
+      options?.defaultSkillsDir ?? path.join(process.cwd(), "data", "skills");
+    this.syncMainSkillsToDisk = options?.syncMainSkillsToDisk ?? false;
+    this.diskMirror = new MainSkillDiskMirror(this.defaultSkillsDir);
+  }
+
+  private loadInitialSkillsFromDiskOrPreset(): Record<string, string> {
+    const skills: Record<string, string> = {};
+    if (fs.existsSync(this.defaultSkillsDir)) {
+      for (const entry of fs.readdirSync(this.defaultSkillsDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+          skills[entry.name] = fs.readFileSync(path.join(this.defaultSkillsDir, entry.name), "utf8");
+        }
+      }
+    }
+    if (Object.keys(skills).length === 0) {
+      for (const preset of DEFAULT_SKILLS) {
+        const { fileName } = normalizeSkillFileName(preset.name);
+        skills[fileName] = preset.content;
+      }
+    }
+    return skills;
+  }
+
+  ensureMainInitialized(): VcsCommit {
+    const existing = this.repo.getBranch("main");
+    if (existing) {
+      return this.repo.getCommit(existing.headCommitId)!;
+    }
+
+    // Read seed skills from disk BEFORE opening the SQLite write transaction
+    const seedSkills = this.loadInitialSkillsFromDiskOrPreset();
+    const initialSnapshot = canonicalizeAssetSnapshot({
+      stage1SystemPrompt: DEFAULT_STAGE1_INPUTS.systemPrompt,
+      stage1UserPrompt: DEFAULT_STAGE1_INPUTS.userPrompt,
+      stage1FenceData: DEFAULT_STAGE1_INPUTS.fenceData,
+      stage1DataSnapshot: DEFAULT_STAGE1_INPUTS.dataSnapshot,
+      stage1KnowledgeBase: DEFAULT_STAGE1_INPUTS.knowledgeBase,
+      stage1CandidateDomains: DEFAULT_STAGE1_INPUTS.candidateDomains,
+      stage1OutputSchema: DEFAULT_STAGE1_INPUTS.outputSchema,
+      stage2SystemPrompt: DEFAULT_STAGE2_PROMPT.systemPrompt,
+      stage2UserPrompt: DEFAULT_STAGE2_PROMPT.userPrompt,
+      stage2OutputSchema: DEFAULT_STAGE2_PROMPT.outputSchema,
+      skills: seedSkills,
+    });
+    const blobHash = computeAssetBlobHash(initialSnapshot);
+    const nowIso = new Date().toISOString();
+
+    return this.uow.runInWriteTransaction(() => {
+      const again = this.repo.getBranch("main");
+      if (again) {
+        return this.repo.getCommit(again.headCommitId)!;
+      }
+      this.repo.insertBlobIfMissing(blobHash, initialSnapshot, nowIso);
+      const commit: VcsCommit = {
+        id: `c-${crypto.randomUUID().slice(0, 8)}`,
+        blobHash,
+        parentCommitIds: [],
+        branchHint: "main",
+        authorUserId: "system",
+        authorUsername: "System",
+        message: "初始化主干基线（默认车况样例与 Skill 文档库）",
+        changeSummary: {
+          changedFields: SNAPSHOT_FIELD_DEFS.map((d) => d.key),
+          addedSkills: Object.keys(initialSnapshot.skills),
+          modifiedSkills: [],
+          deletedSkills: [],
+          text: `初始化主干基线与 ${Object.keys(initialSnapshot.skills).length} 份 Skill`,
+        },
+        createdAt: nowIso,
+      };
+      this.repo.insertCommit(commit);
+      this.repo.insertBranch({
+        name: "main",
+        headCommitId: commit.id,
+        isProtected: true,
+        createdByUserId: "system",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return commit;
+    });
+  }
+
+  ensurePersonalStarterBranchInTx(user: {
+    id: string;
+    usernameKey: string;
+    displayName: string;
+  }): VcsBranch {
+    const main = this.repo.getBranch("main");
+    if (!main) {
+      throw new AppError("BRANCH_NOT_FOUND", "主干分支 main 尚未初始化", 500);
+    }
+
+    const baseName = `work/${slugifyUsernameForBranch(user.usernameKey)}`;
+    let candidate = baseName;
+    let suffix = 2;
+    while (this.repo.getBranch(candidate)) {
+      candidate = `${baseName}-${suffix}`;
+      suffix++;
+    }
+
+    const nowIso = new Date().toISOString();
+    const branch: VcsBranch = {
+      name: candidate,
+      headCommitId: main.headCommitId,
+      isProtected: false,
+      createdByUserId: user.id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.repo.insertBranch(branch);
+    return branch;
+  }
+
+  private getSnapshotForCommit(commitId: string): WorkspaceAssetSnapshot {
+    const commit = this.repo.getCommit(commitId);
+    if (!commit) {
+      throw new AppError("COMMIT_NOT_FOUND", `未找到提交记录：${commitId}`, 404);
+    }
+    const blob = this.repo.getBlob(commit.blobHash);
+    if (!blob) {
+      throw new AppError("COMMIT_NOT_FOUND", `提交快照内容缺失：${commit.blobHash}`, 500);
+    }
+    return canonicalizeAssetSnapshot(blob);
+  }
+
+  private collectReachableCommits(headCommitId: string): Set<string> {
+    const visited = new Set<string>();
+    const queue = [headCommitId];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      if (visited.has(curr)) continue;
+      visited.add(curr);
+      const commit = this.repo.getCommit(curr);
+      if (commit) {
+        for (const p of commit.parentCommitIds) {
+          if (!visited.has(p)) queue.push(p);
+        }
+      }
+    }
+    return visited;
+  }
+
+  computeAheadBehind(branchHeadId: string, mainHeadId: string): {
+    aheadCount: number;
+    behindCount: number;
+  } {
+    if (branchHeadId === mainHeadId) {
+      return { aheadCount: 0, behindCount: 0 };
+    }
+    const branchAncestors = this.collectReachableCommits(branchHeadId);
+    const mainAncestors = this.collectReachableCommits(mainHeadId);
+    let aheadCount = 0;
+    for (const id of branchAncestors) {
+      if (!mainAncestors.has(id)) aheadCount++;
+    }
+    let behindCount = 0;
+    for (const id of mainAncestors) {
+      if (!branchAncestors.has(id)) behindCount++;
+    }
+    return { aheadCount, behindCount };
+  }
+
+  listBranches(currentUserId: string): VcsBranchSummary[] {
+    const main = this.repo.getBranch("main");
+    const branches = this.repo.listBranches();
+    const userDrafts = new Map(
+      this.repo.listDraftsForUser(currentUserId).map((d) => [d.branchName, d]),
+    );
+    const openMrs = new Map(
+      this.repo
+        .listMergeRequests()
+        .filter((m) => m.status === "open")
+        .map((m) => [m.sourceBranch, m.id]),
+    );
+
+    return branches.map((b) => {
+      const { aheadCount, behindCount } = main
+        ? this.computeAheadBehind(b.headCommitId, main.headCommitId)
+        : { aheadCount: 0, behindCount: 0 };
+      const draft = userDrafts.get(b.name);
+      const headSnap = this.getSnapshotForCommit(b.headCommitId);
+      const isDirtyForCurrentUser = Boolean(
+        draft?.snapshot && !snapshotsEqual(headSnap, draft.snapshot),
+      );
+      const creatorName =
+        b.createdByUserId === "system"
+          ? "System"
+          : (this.repo.getUserDisplayName(b.createdByUserId) ?? b.createdByUserId);
+
+      return {
+        ...b,
+        aheadCount,
+        behindCount,
+        isDirtyForCurrentUser,
+        openMergeRequestId: openMrs.get(b.name) ?? null,
+        createdByUsername: creatorName,
+      };
+    });
+  }
+
+  createBranch(params: {
+    userId: string;
+    name: string;
+    fromRef?: string;
+  }): VcsBranch {
+    const branchName = validateBranchName(params.name);
+    if (branchName === "main") {
+      throw new AppError("PROTECTED_BRANCH", "main 为受保护主干分支，不能新建同名分支", 400);
+    }
+
+    return this.uow.runInWriteTransaction(() => {
+      if (this.repo.getBranch(branchName)) {
+        throw new AppError("BRANCH_EXISTS", `分支 ${branchName} 已存在`, 409);
+      }
+
+      const ref = (params.fromRef ?? "main").trim() || "main";
+      let startCommitId: string;
+      const fromBranch = this.repo.getBranch(ref);
+      if (fromBranch) {
+        startCommitId = fromBranch.headCommitId;
+      } else {
+        const fromCommit = this.repo.getCommit(ref);
+        if (!fromCommit) {
+          throw new AppError("BRANCH_NOT_FOUND", `未找到基准分支或提交：${ref}`, 404);
+        }
+        startCommitId = fromCommit.id;
+      }
+
+      const nowIso = new Date().toISOString();
+      const created: VcsBranch = {
+        name: branchName,
+        headCommitId: startCommitId,
+        isProtected: false,
+        createdByUserId: params.userId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.repo.insertBranch(created);
+      return created;
+    });
+  }
+
+  deleteBranch(params: { userId: string; branchName: string }): void {
+    const name = params.branchName.trim();
+    if (name === "main") {
+      throw new AppError("PROTECTED_BRANCH", "受保护主干分支 main 不允许删除", 403);
+    }
+
+    this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(name);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${name} 不存在`, 404);
+      }
+      const role = this.repo.getUserRole(params.userId);
+      if (branch.createdByUserId !== params.userId && role !== "main_maintainer") {
+        throw new AppError(
+          "FORBIDDEN_BRANCH_DELETE",
+          "仅分支创建者或主干维护者可以删除该分支",
+          403,
+        );
+      }
+      if (this.repo.findOpenMergeRequestBySource(name)) {
+        throw new AppError(
+          "BRANCH_IN_USE",
+          `分支 ${name} 尚有待处理合并请求，请先处理或关闭后再删除`,
+          409,
+        );
+      }
+      if (this.repo.countUsersWithActiveBranch(name, params.userId) > 0) {
+        throw new AppError(
+          "BRANCH_IN_USE",
+          `其他成员当前正停留在分支 ${name}，无法删除`,
+          409,
+        );
+      }
+      if (this.repo.listOtherUsersDraftsOnBranch(name, params.userId).length > 0) {
+        throw new AppError(
+          "BRANCH_IN_USE",
+          `其他成员在分支 ${name} 上仍有未提交草稿，无法删除`,
+          409,
+        );
+      }
+      this.repo.deleteBranch(name);
+    });
+  }
+
+  getEffectiveBranchView(userId: string, branchName: string): EffectiveBranchView {
+    const branch = this.repo.getBranch(branchName);
+    if (!branch) {
+      throw new AppError("BRANCH_NOT_FOUND", `分支 ${branchName} 不存在`, 404);
+    }
+    const headCommit = this.repo.getCommit(branch.headCommitId)!;
+    const headSnapshot = this.getSnapshotForCommit(branch.headCommitId);
+    const draft = this.repo.getDraft(userId, branchName);
+
+    const effectiveSnapshot =
+      !branch.isProtected && draft?.snapshot
+        ? canonicalizeAssetSnapshot(draft.snapshot)
+        : headSnapshot;
+    const isDirty = !branch.isProtected && !snapshotsEqual(headSnapshot, effectiveSnapshot);
+    const diffFromHead = diffAssetSnapshots(headSnapshot, effectiveSnapshot);
+    const runtimeState = draft?.runtimeState ?? createDefaultBranchRuntimeState(effectiveSnapshot);
+
+    const main = this.repo.getBranch("main");
+    const { aheadCount, behindCount } = main
+      ? this.computeAheadBehind(branch.headCommitId, main.headCommitId)
+      : { aheadCount: 0, behindCount: 0 };
+
+    return {
+      branch,
+      headCommit,
+      baseCommitId: draft?.baseCommitId ?? branch.headCommitId,
+      snapshot: effectiveSnapshot,
+      runtimeState,
+      isDirty,
+      diffFromHead,
+      aheadCount,
+      behindCount,
+    };
+  }
+
+  saveBranchDraft(params: {
+    userId: string;
+    branchName: string;
+    snapshot?: WorkspaceAssetSnapshot | null;
+    runtimeState?: BranchRuntimeState | null;
+  }): EffectiveBranchView {
+    this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(params.branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
+      }
+      if (branch.isProtected && params.snapshot !== undefined && params.snapshot !== null) {
+        const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+        if (!snapshotsEqual(headSnap, params.snapshot)) {
+          throw new AppError(
+            "PROTECTED_BRANCH",
+            "受保护主干分支 main 禁止直接修改，请先基于 main 新建开发分支",
+            403,
+          );
+        }
+      }
+
+      const existing = this.repo.getDraft(params.userId, params.branchName);
+      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+      const nextSnapshot = branch.isProtected
+        ? null
+        : params.snapshot !== undefined
+          ? params.snapshot && !snapshotsEqual(headSnap, params.snapshot)
+            ? canonicalizeAssetSnapshot(params.snapshot)
+            : null
+          : existing?.snapshot ?? null;
+
+      const nextRuntime =
+        params.runtimeState !== undefined
+          ? params.runtimeState
+          : (existing?.runtimeState ?? createDefaultBranchRuntimeState(nextSnapshot ?? headSnap));
+
+      this.repo.upsertDraft({
+        userId: params.userId,
+        branchName: params.branchName,
+        baseCommitId: existing?.baseCommitId ?? branch.headCommitId,
+        snapshot: nextSnapshot,
+        runtimeState: nextRuntime,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+
+    return this.getEffectiveBranchView(params.userId, params.branchName);
+  }
+
+  discardBranchDraft(params: {
+    userId: string;
+    branchName: string;
+    fieldKey?: SnapshotFieldKey;
+    skillName?: string;
+  }): EffectiveBranchView {
+    this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(params.branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
+      }
+      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+      const existing = this.repo.getDraft(params.userId, params.branchName);
+      if (!existing || !existing.snapshot) return;
+
+      const nowIso = new Date().toISOString();
+      if (!params.fieldKey && !params.skillName) {
+        this.repo.clearDraftSnapshot(params.userId, params.branchName, branch.headCommitId, nowIso);
+        return;
+      }
+
+      const updated: WorkspaceAssetSnapshot = {
+        ...existing.snapshot,
+        skills: { ...existing.snapshot.skills },
+      };
+      if (params.fieldKey) {
+        updated[params.fieldKey] = headSnap[params.fieldKey];
+      }
+      if (params.skillName) {
+        if (params.skillName in headSnap.skills) {
+          updated.skills[params.skillName] = headSnap.skills[params.skillName];
+        } else {
+          delete updated.skills[params.skillName];
+        }
+      }
+
+      this.repo.upsertDraft({
+        userId: params.userId,
+        branchName: params.branchName,
+        baseCommitId: branch.headCommitId,
+        snapshot: snapshotsEqual(headSnap, updated) ? null : updated,
+        runtimeState: existing.runtimeState,
+        updatedAt: nowIso,
+      });
+    });
+
+    return this.getEffectiveBranchView(params.userId, params.branchName);
+  }
+
+  commitBranchDraft(params: {
+    userId: string;
+    username: string;
+    branchName: string;
+    message: string;
+    expectedHeadCommitId?: string;
+  }): VcsCommit {
+    const trimmedMsg = params.message.trim();
+    if (!trimmedMsg) {
+      throw new AppError("VALIDATION_ERROR", "提交说明不能为空", 400);
+    }
+
+    return this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(params.branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
+      }
+      if (branch.isProtected) {
+        throw new AppError(
+          "PROTECTED_BRANCH",
+          "受保护主干分支 main 不允许直接提交，请通过开发分支发起合并",
+          403,
+        );
+      }
+
+      const draft = this.repo.getDraft(params.userId, params.branchName);
+      const expectedHead = params.expectedHeadCommitId ?? draft?.baseCommitId ?? branch.headCommitId;
+      if (branch.headCommitId !== expectedHead) {
+        throw new AppError(
+          "BRANCH_HEAD_CONFLICT",
+          "该分支已被其他成员推进新提交，请先同步最新分支提交后再提交",
+          409,
+          { data: { currentHeadCommitId: branch.headCommitId } },
+        );
+      }
+
+      const headSnap = this.getSnapshotForCommit(branch.headCommitId);
+      if (!draft?.snapshot || snapshotsEqual(headSnap, draft.snapshot)) {
+        throw new AppError("NOTHING_TO_COMMIT", "当前分支没有需要提交的新改动", 400);
+      }
+
+      return this.commitSnapshotInTx({
+        branch,
+        newSnapshot: draft.snapshot,
+        parentCommitIds: [branch.headCommitId],
+        userId: params.userId,
+        username: params.username,
+        message: trimmedMsg,
+        clearDraftForUserId: params.userId,
+      });
+    });
+  }
+
+  private commitSnapshotInTx(params: {
+    branch: VcsBranch;
+    newSnapshot: WorkspaceAssetSnapshot;
+    parentCommitIds: string[];
+    userId: string;
+    username: string;
+    message: string;
+    clearDraftForUserId?: string;
+  }): VcsCommit {
+    const canonical = canonicalizeAssetSnapshot(params.newSnapshot);
+    const parentBaseSnap = this.getSnapshotForCommit(params.branch.headCommitId);
+    const diff = diffAssetSnapshots(parentBaseSnap, canonical);
+    const blobHash = computeAssetBlobHash(canonical);
+    const nowIso = new Date().toISOString();
+
+    this.repo.insertBlobIfMissing(blobHash, canonical, nowIso);
+    const commit: VcsCommit = {
+      id: `c-${crypto.randomUUID().slice(0, 8)}`,
+      blobHash,
+      parentCommitIds: params.parentCommitIds,
+      branchHint: params.branch.name,
+      authorUserId: params.userId,
+      authorUsername: params.username,
+      message: params.message,
+      changeSummary: diff.summary,
+      createdAt: nowIso,
+    };
+    this.repo.insertCommit(commit);
+
+    const updated = this.repo.updateBranchHeadCas({
+      branchName: params.branch.name,
+      expectedHeadCommitId: params.branch.headCommitId,
+      newHeadCommitId: commit.id,
+      updatedAt: nowIso,
+    });
+    if (!updated) {
+      throw new AppError(
+        "BRANCH_HEAD_CONFLICT",
+        "并发提交冲突：分支头指针已变化，请重试",
+        409,
+      );
+    }
+
+    if (params.clearDraftForUserId) {
+      this.repo.clearDraftSnapshot(
+        params.clearDraftForUserId,
+        params.branch.name,
+        commit.id,
+        nowIso,
+      );
+    }
+    return commit;
+  }
+
+  syncBranchHead(params: {
+    userId: string;
+    branchName: string;
+    resolutions?: Record<string, ConflictResolutionChoice>;
+  }): { hasConflicts: boolean; baseCommitId: string; conflicts: MergeConflictItem[]; baseSnapshot?: WorkspaceAssetSnapshot; oursSnapshot?: WorkspaceAssetSnapshot; theirsSnapshot?: WorkspaceAssetSnapshot } {
+    return this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(params.branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
+      }
+      const draft = this.repo.getDraft(params.userId, params.branchName);
+      if (!draft || !draft.snapshot) {
+        return { hasConflicts: false, baseCommitId: branch.headCommitId, conflicts: [] };
+      }
+
+      const baseSnap = this.getSnapshotForCommit(draft.baseCommitId);
+      const oursSnap = canonicalizeAssetSnapshot(draft.snapshot);
+      const theirsSnap = this.getSnapshotForCommit(branch.headCommitId);
+
+      const mergeRes = threeWayMergeSnapshots(baseSnap, oursSnap, theirsSnap);
+      if (mergeRes.hasConflicts && !params.resolutions) {
+        return {
+          hasConflicts: true,
+          baseCommitId: branch.headCommitId,
+          conflicts: mergeRes.conflicts,
+          baseSnapshot: baseSnap,
+          oursSnapshot: oursSnap,
+          theirsSnapshot: theirsSnap,
+        };
+      }
+
+      const resolvedSnap = mergeRes.hasConflicts
+        ? applyConflictResolutions(mergeRes, params.resolutions!)
+        : mergeRes.mergedSnapshot;
+
+      const isClean = snapshotsEqual(theirsSnap, resolvedSnap);
+      this.repo.upsertDraft({
+        userId: params.userId,
+        branchName: params.branchName,
+        baseCommitId: branch.headCommitId,
+        snapshot: isClean ? null : resolvedSnap,
+        runtimeState: draft.runtimeState,
+        updatedAt: new Date().toISOString(),
+      });
+
+      return {
+        hasConflicts: false,
+        baseCommitId: branch.headCommitId,
+        conflicts: [],
+      };
+    });
+  }
+
+  syncMainIntoBranch(params: {
+    userId: string;
+    username: string;
+    branchName: string;
+    autoCommitMessage?: string;
+    discardDraft?: boolean;
+    resolutions?: Record<string, ConflictResolutionChoice>;
+  }): SyncMergeOutcome {
+    return this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(params.branchName);
+      const main = this.repo.getBranch("main");
+      if (!branch || !main) {
+        throw new AppError("BRANCH_NOT_FOUND", "目标分支或主干分支不存在", 404);
+      }
+      if (branch.isProtected) {
+        throw new AppError("PROTECTED_BRANCH", "当前已在 main 分支，无需自我同步", 400);
+      }
+
+      const draft = this.repo.getDraft(params.userId, params.branchName);
+      let branchHeadSnap = this.getSnapshotForCommit(branch.headCommitId);
+      let workingBranchHeadId = branch.headCommitId;
+
+      if (draft?.snapshot && !snapshotsEqual(branchHeadSnap, draft.snapshot)) {
+        if (params.discardDraft) {
+          this.repo.clearDraftSnapshot(
+            params.userId,
+            params.branchName,
+            branch.headCommitId,
+            new Date().toISOString(),
+          );
+        } else if (params.autoCommitMessage?.trim()) {
+          if (draft.baseCommitId !== branch.headCommitId) {
+            throw new AppError(
+              "BRANCH_HEAD_CONFLICT",
+              "分支已有其他成员提交的新版本，请先同步分支最新提交",
+              409,
+            );
+          }
+          const committed = this.commitSnapshotInTx({
+            branch,
+            newSnapshot: draft.snapshot,
+            parentCommitIds: [branch.headCommitId],
+            userId: params.userId,
+            username: params.username,
+            message: params.autoCommitMessage.trim(),
+            clearDraftForUserId: params.userId,
+          });
+          workingBranchHeadId = committed.id;
+          branchHeadSnap = this.getSnapshotForCommit(committed.id);
+        } else {
+          throw new AppError(
+            "DIRTY_DRAFT_REQUIRES_COMMIT",
+            "当前分支存在未提交改动，请先提交或丢弃草稿后再同步 main",
+            409,
+          );
+        }
+      }
+
+      const { behindCount } = this.computeAheadBehind(workingBranchHeadId, main.headCommitId);
+      if (behindCount === 0) {
+        return { status: "already_up_to_date" };
+      }
+
+      const lcaId = findLowestCommonAncestor({
+        commitA: workingBranchHeadId,
+        commitB: main.headCommitId,
+        getParents: (cid) => this.repo.getCommit(cid)?.parentCommitIds ?? [],
+      });
+      const baseSnap = this.getSnapshotForCommit(lcaId);
+      const mainSnap = this.getSnapshotForCommit(main.headCommitId);
+      const mergeRes = threeWayMergeSnapshots(baseSnap, branchHeadSnap, mainSnap);
+
+      if (mergeRes.hasConflicts && !params.resolutions) {
+        return {
+          status: "conflict",
+          conflicts: mergeRes.conflicts,
+          baseSnapshot: baseSnap,
+          oursSnapshot: branchHeadSnap,
+          theirsSnapshot: mainSnap,
+        };
+      }
+
+      const finalSnap = mergeRes.hasConflicts
+        ? applyConflictResolutions(mergeRes, params.resolutions!)
+        : mergeRes.mergedSnapshot;
+
+      const updatedBranch = this.repo.getBranch(params.branchName)!;
+      const syncCommit = this.commitSnapshotInTx({
+        branch: updatedBranch,
+        newSnapshot: finalSnap,
+        parentCommitIds: [workingBranchHeadId, main.headCommitId],
+        userId: params.userId,
+        username: params.username,
+        message: `从 main 同步最新基线到 ${params.branchName}`,
+        clearDraftForUserId: params.userId,
+      });
+
+      return { status: "merged", commit: syncCommit };
+    });
+  }
+
+  diffCommitsOrWorking(params: {
+    userId: string;
+    mode: "working" | "commits" | "branch-vs-main";
+    branchName?: string;
+    fromCommitId?: string;
+    toCommitId?: string;
+  }): SnapshotDiff {
+    if (params.mode === "commits") {
+      if (!params.fromCommitId || !params.toCommitId) {
+        throw new AppError("VALIDATION_ERROR", "请提供需要对比的两个提交 ID", 400);
+      }
+      const fromSnap = this.getSnapshotForCommit(params.fromCommitId);
+      const toSnap = this.getSnapshotForCommit(params.toCommitId);
+      return diffAssetSnapshots(fromSnap, toSnap);
+    }
+
+    if (params.mode === "branch-vs-main") {
+      const branch = this.repo.getBranch(params.branchName ?? "");
+      const main = this.repo.getBranch("main");
+      if (!branch || !main) {
+        throw new AppError("BRANCH_NOT_FOUND", "指定分支或主干不存在", 404);
+      }
+      return diffAssetSnapshots(
+        this.getSnapshotForCommit(main.headCommitId),
+        this.getSnapshotForCommit(branch.headCommitId),
+      );
+    }
+
+    const view = this.getEffectiveBranchView(params.userId, params.branchName ?? "main");
+    return view.diffFromHead;
+  }
+
+  listCommits(branchName?: string, limit = 80): VcsCommit[] {
+    if (!branchName) {
+      return this.repo.listCommits(limit);
+    }
+    const branch = this.repo.getBranch(branchName);
+    if (!branch) {
+      throw new AppError("BRANCH_NOT_FOUND", `分支 ${branchName} 不存在`, 404);
+    }
+    const commits: VcsCommit[] = [];
+    const seen = new Set<string>();
+    const queue = [branch.headCommitId];
+    while (queue.length > 0 && commits.length < limit) {
+      const id = queue.shift()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const c = this.repo.getCommit(id);
+      if (!c) continue;
+      commits.push(c);
+      for (const p of c.parentCommitIds) {
+        if (!seen.has(p)) queue.push(p);
+      }
+    }
+    return commits.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  listMergeRequests(): VcsMergeRequest[] {
+    return this.repo.listMergeRequests();
+  }
+
+  createMergeRequest(params: {
+    userId: string;
+    username: string;
+    sourceBranch: string;
+    title: string;
+    description?: string;
+    evidenceGroupIds?: string[];
+    autoCommitMessage?: string;
+    discardDraft?: boolean;
+  }): VcsMergeRequest {
+    const title = params.title.trim();
+    if (!title) {
+      throw new AppError("VALIDATION_ERROR", "合并请求标题不能为空", 400);
+    }
+
+    const created = this.uow.runInWriteTransaction(() => {
+      const source = this.repo.getBranch(params.sourceBranch);
+      const main = this.repo.getBranch("main");
+      if (!source || !main) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.sourceBranch} 不存在`, 404);
+      }
+      if (source.isProtected) {
+        throw new AppError("PROTECTED_BRANCH", "不能从 main 向 main 发起合并请求", 400);
+      }
+      if (this.repo.findOpenMergeRequestBySource(params.sourceBranch)) {
+        throw new AppError(
+          "MR_ALREADY_OPEN",
+          `分支 ${params.sourceBranch} 已存在待合入的合并请求`,
+          409,
+        );
+      }
+
+      const draft = this.repo.getDraft(params.userId, params.sourceBranch);
+      let sourceSnap = this.getSnapshotForCommit(source.headCommitId);
+      let sourceHeadId = source.headCommitId;
+
+      if (draft?.snapshot && !snapshotsEqual(sourceSnap, draft.snapshot)) {
+        if (params.discardDraft) {
+          this.repo.clearDraftSnapshot(
+            params.userId,
+            params.sourceBranch,
+            source.headCommitId,
+            new Date().toISOString(),
+          );
+        } else if (params.autoCommitMessage?.trim()) {
+          if (draft.baseCommitId !== source.headCommitId) {
+            throw new AppError("BRANCH_HEAD_CONFLICT", "分支已有新提交，请先同步分支最新提交", 409);
+          }
+          const committed = this.commitSnapshotInTx({
+            branch: source,
+            newSnapshot: draft.snapshot,
+            parentCommitIds: [source.headCommitId],
+            userId: params.userId,
+            username: params.username,
+            message: params.autoCommitMessage.trim(),
+            clearDraftForUserId: params.userId,
+          });
+          sourceHeadId = committed.id;
+          sourceSnap = this.getSnapshotForCommit(committed.id);
+        } else {
+          throw new AppError(
+            "DIRTY_DRAFT_REQUIRES_COMMIT",
+            "当前分支存在未提交改动，请先提交草稿后再发起合并请求",
+            409,
+          );
+        }
+      }
+
+      // Check 3-way mergeability against current main
+      const lcaId = findLowestCommonAncestor({
+        commitA: sourceHeadId,
+        commitB: main.headCommitId,
+        getParents: (cid) => this.repo.getCommit(cid)?.parentCommitIds ?? [],
+      });
+      const mergeCheck = threeWayMergeSnapshots(
+        this.getSnapshotForCommit(lcaId),
+        this.getSnapshotForCommit(main.headCommitId),
+        sourceSnap,
+      );
+      if (mergeCheck.hasConflicts) {
+        throw new AppError(
+          "MERGE_CONFLICT",
+          "当前分支与主干 main 存在内容冲突，请先执行「从 main 同步」解决冲突后再发起合并请求",
+          409,
+          { data: { conflicts: mergeCheck.conflicts } },
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const mr: VcsMergeRequest = {
+        id: `mr-${crypto.randomUUID().slice(0, 8)}`,
+        sourceBranch: params.sourceBranch,
+        targetBranch: "main",
+        authorUserId: params.userId,
+        authorUsername: params.username,
+        status: "open",
+        title,
+        description: params.description?.trim() ?? "",
+        evidenceGroupIds: params.evidenceGroupIds ?? [],
+        mergedCommitId: null,
+        reviewerUserId: null,
+        reviewNote: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.repo.insertMergeRequest(mr);
+      return mr;
+    });
+
+    this.eventBus.publish({
+      type: "MergeRequestUpdatedEvent",
+      occurredAt: created.createdAt,
+      payload: {
+        mergeRequestId: created.id,
+        sourceBranch: created.sourceBranch,
+        status: created.status,
+        actorUserId: params.userId,
+        actorUsername: params.username,
+      },
+    });
+
+    return created;
+  }
+
+  closeMergeRequest(params: {
+    userId: string;
+    mergeRequestId: string;
+    reviewNote?: string;
+  }): VcsMergeRequest {
+    const updated = this.uow.runInWriteTransaction(() => {
+      const mr = this.repo.getMergeRequest(params.mergeRequestId);
+      if (!mr) {
+        throw new AppError("MR_NOT_FOUND", "未找到对应的合并请求", 404);
+      }
+      if (mr.status !== "open") {
+        throw new AppError("MR_NOT_OPEN", "该合并请求已结束，无法关闭", 409);
+      }
+      const role = this.repo.getUserRole(params.userId);
+      if (mr.authorUserId !== params.userId && role !== "main_maintainer") {
+        throw new AppError("FORBIDDEN_MAIN_ROLE", "无权关闭他人发起的合并请求", 403);
+      }
+      const nowIso = new Date().toISOString();
+      this.repo.updateMergeRequestStatus({
+        id: mr.id,
+        status: "closed",
+        reviewerUserId: params.userId,
+        reviewNote: params.reviewNote?.trim() ?? null,
+        updatedAt: nowIso,
+      });
+      return this.repo.getMergeRequest(mr.id)!;
+    });
+
+    this.eventBus.publish({
+      type: "MergeRequestUpdatedEvent",
+      occurredAt: updated.updatedAt,
+      payload: {
+        mergeRequestId: updated.id,
+        sourceBranch: updated.sourceBranch,
+        status: updated.status,
+        actorUserId: params.userId,
+        actorUsername: this.repo.getUserDisplayName(params.userId) ?? params.userId,
+      },
+    });
+    return updated;
+  }
+
+  mergeIntoMain(params: {
+    actorUserId: string;
+    actorUsername: string;
+    mergeRequestId?: string;
+    sourceBranch?: string;
+    title?: string;
+    reviewNote?: string;
+    expectedMainHeadCommitId?: string;
+    expectedSourceCommitId?: string;
+    autoCommitMessage?: string;
+    discardDraft?: boolean;
+  }): { commit: VcsCommit; mergeRequest: VcsMergeRequest; notificationSeq: number } {
+    const events: DomainEvent[] = [];
+    let mergedSnapshotForMirror: WorkspaceAssetSnapshot | null = null;
+
+    const result = this.uow.runInWriteTransaction(() => {
+      // TOCTOU guard: re-verify main_maintainer inside write transaction
+      const role = this.repo.getUserRole(params.actorUserId);
+      if (role !== "main_maintainer") {
+        throw new AppError(
+          "FORBIDDEN_MAIN_ROLE",
+          "仅主干维护者可以合入 main，请先申请主干权限",
+          403,
+        );
+      }
+
+      const main = this.repo.getBranch("main");
+      if (!main) {
+        throw new AppError("BRANCH_NOT_FOUND", "主干分支 main 不存在", 500);
+      }
+      if (
+        params.expectedMainHeadCommitId &&
+        main.headCommitId !== params.expectedMainHeadCommitId
+      ) {
+        throw new AppError(
+          "BRANCH_HEAD_CONFLICT",
+          "主干分支 main 已被其他维护者推进，请刷新最新差异后重试",
+          409,
+          { data: { currentMainHeadCommitId: main.headCommitId } },
+        );
+      }
+
+      let mr: VcsMergeRequest | null = null;
+      let sourceBranchName = params.sourceBranch ?? "";
+
+      if (params.mergeRequestId) {
+        mr = this.repo.getMergeRequest(params.mergeRequestId);
+        if (!mr) {
+          throw new AppError("MR_NOT_FOUND", "未找到对应的合并请求", 404);
+        }
+        if (mr.status !== "open") {
+          throw new AppError("MR_NOT_OPEN", "该合并请求已处理", 409);
+        }
+        sourceBranchName = mr.sourceBranch;
+      }
+
+      const source = this.repo.getBranch(sourceBranchName);
+      if (!source || source.isProtected) {
+        throw new AppError("BRANCH_NOT_FOUND", `来源分支 ${sourceBranchName} 不存在`, 404);
+      }
+
+      if (
+        params.expectedSourceCommitId &&
+        source.headCommitId !== params.expectedSourceCommitId
+      ) {
+        throw new AppError(
+          "BRANCH_HEAD_CONFLICT",
+          "来源分支已有新提交，请刷新预览后确认合入",
+          409,
+          { data: { currentSourceCommitId: source.headCommitId } },
+        );
+      }
+
+      const draft = this.repo.getDraft(params.actorUserId, source.name);
+      let sourceHeadId = source.headCommitId;
+      let sourceSnap = this.getSnapshotForCommit(source.headCommitId);
+
+      if (!mr && draft?.snapshot && !snapshotsEqual(sourceSnap, draft.snapshot)) {
+        if (params.discardDraft) {
+          this.repo.clearDraftSnapshot(
+            params.actorUserId,
+            source.name,
+            source.headCommitId,
+            new Date().toISOString(),
+          );
+        } else if (params.autoCommitMessage?.trim()) {
+          if (draft.baseCommitId !== source.headCommitId) {
+            throw new AppError("BRANCH_HEAD_CONFLICT", "分支已有新提交，请先同步", 409);
+          }
+          const committed = this.commitSnapshotInTx({
+            branch: source,
+            newSnapshot: draft.snapshot,
+            parentCommitIds: [source.headCommitId],
+            userId: params.actorUserId,
+            username: params.actorUsername,
+            message: params.autoCommitMessage.trim(),
+            clearDraftForUserId: params.actorUserId,
+          });
+          sourceHeadId = committed.id;
+          sourceSnap = this.getSnapshotForCommit(committed.id);
+        } else {
+          throw new AppError(
+            "DIRTY_DRAFT_REQUIRES_COMMIT",
+            "当前分支存在未提交改动，请先提交草稿后再合入 main",
+            409,
+          );
+        }
+      }
+
+      const lcaId = findLowestCommonAncestor({
+        commitA: main.headCommitId,
+        commitB: sourceHeadId,
+        getParents: (cid) => this.repo.getCommit(cid)?.parentCommitIds ?? [],
+      });
+      const baseSnap = this.getSnapshotForCommit(lcaId);
+      const mainSnap = this.getSnapshotForCommit(main.headCommitId);
+
+      // ours = main, theirs = source
+      const mergeRes = threeWayMergeSnapshots(baseSnap, mainSnap, sourceSnap);
+      if (mergeRes.hasConflicts) {
+        throw new AppError(
+          "MERGE_CONFLICT",
+          "来源分支与最新 main 存在内容冲突，请先在来源分支同步 main 解决冲突后再合入",
+          409,
+          { data: { conflicts: mergeRes.conflicts } },
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const mrTitle =
+        mr?.title ??
+        params.title?.trim() ??
+        `合入分支 ${source.name} 到 main`;
+
+      if (!mr) {
+        const existingOpen = this.repo.findOpenMergeRequestBySource(source.name);
+        if (existingOpen) {
+          mr = existingOpen;
+        } else {
+          mr = {
+            id: `mr-${crypto.randomUUID().slice(0, 8)}`,
+            sourceBranch: source.name,
+            targetBranch: "main",
+            authorUserId: params.actorUserId,
+            authorUsername: params.actorUsername,
+            status: "open",
+            title: mrTitle,
+            description: "",
+            evidenceGroupIds: [],
+            mergedCommitId: null,
+            reviewerUserId: null,
+            reviewNote: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          this.repo.insertMergeRequest(mr);
+        }
+      }
+
+      mergedSnapshotForMirror = mergeRes.mergedSnapshot;
+      const diffFromMain = diffAssetSnapshots(mainSnap, mergeRes.mergedSnapshot);
+      const blobHash = computeAssetBlobHash(mergeRes.mergedSnapshot);
+      this.repo.insertBlobIfMissing(blobHash, mergeRes.mergedSnapshot, nowIso);
+
+      // Non-fast-forward 2-parent merge commit on main
+      const mergeCommit: VcsCommit = {
+        id: `c-${crypto.randomUUID().slice(0, 8)}`,
+        blobHash,
+        parentCommitIds: [main.headCommitId, sourceHeadId],
+        branchHint: "main",
+        authorUserId: params.actorUserId,
+        authorUsername: params.actorUsername,
+        message: `合入 ${source.name}：${mr.title}`,
+        changeSummary: diffFromMain.summary,
+        createdAt: nowIso,
+      };
+      this.repo.insertCommit(mergeCommit);
+
+      const casOk = this.repo.updateBranchHeadCas({
+        branchName: "main",
+        expectedHeadCommitId: main.headCommitId,
+        newHeadCommitId: mergeCommit.id,
+        updatedAt: nowIso,
+      });
+      if (!casOk) {
+        throw new AppError(
+          "BRANCH_HEAD_CONFLICT",
+          "主干分支 main 并发推进冲突，请重试",
+          409,
+        );
+      }
+
+      this.repo.updateMergeRequestStatus({
+        id: mr.id,
+        status: "merged",
+        mergedCommitId: mergeCommit.id,
+        reviewerUserId: params.actorUserId,
+        reviewNote: params.reviewNote?.trim() ?? null,
+        updatedAt: nowIso,
+      });
+
+      const notificationSeq = this.repo.insertMainNotification({
+        commitId: mergeCommit.id,
+        sourceBranch: source.name,
+        actorUserId: params.actorUserId,
+        actorUsername: params.actorUsername,
+        title: mr.title,
+        summaryJson: JSON.stringify(diffFromMain.summary),
+        createdAt: nowIso,
+      });
+
+      // Actor already knows about their own merge; advance their popup cursor
+      this.repo.advanceUserPopupAndSeenCursor(params.actorUserId, notificationSeq, nowIso);
+
+      const mainPayload = {
+        seq: notificationSeq,
+        commitId: mergeCommit.id,
+        sourceBranch: source.name,
+        actorUserId: params.actorUserId,
+        actorUsername: params.actorUsername,
+        summary: diffFromMain.summary.text,
+        mergeRequestId: mr.id,
+      };
+
+      this.repo.insertDomainEvent({
+        eventType: "MainBranchUpdatedEvent",
+        targetUserId: null,
+        targetSessionId: null,
+        payloadJson: JSON.stringify(mainPayload),
+        createdAt: nowIso,
+      });
+
+      events.push({
+        type: "MainBranchUpdatedEvent",
+        occurredAt: nowIso,
+        payload: mainPayload,
+      });
+      events.push({
+        type: "MergeRequestUpdatedEvent",
+        occurredAt: nowIso,
+        payload: {
+          mergeRequestId: mr.id,
+          sourceBranch: source.name,
+          status: "merged",
+          actorUserId: params.actorUserId,
+          actorUsername: params.actorUsername,
+        },
+      });
+
+      return {
+        commit: mergeCommit,
+        mergeRequest: this.repo.getMergeRequest(mr.id)!,
+        notificationSeq,
+      };
+    });
+
+    for (const ev of events) {
+      this.eventBus.publish(ev);
+    }
+
+    if (this.syncMainSkillsToDisk && mergedSnapshotForMirror) {
+      void this.diskMirror.enqueueSync(
+        (mergedSnapshotForMirror as WorkspaceAssetSnapshot).skills,
+      );
+    }
+
+    return result;
+  }
+
+  revertCommitOnBranch(params: {
+    userId: string;
+    username: string;
+    branchName: string;
+    commitId: string;
+    message?: string;
+  }): VcsCommit {
+    return this.uow.runInWriteTransaction(() => {
+      const branch = this.repo.getBranch(params.branchName);
+      if (!branch) {
+        throw new AppError("BRANCH_NOT_FOUND", `分支 ${params.branchName} 不存在`, 404);
+      }
+      if (branch.isProtected) {
+        throw new AppError(
+          "PROTECTED_BRANCH",
+          "禁止直接在 main 分支执行回滚，请切到开发分支回滚后再合入 main",
+          403,
+        );
+      }
+      const targetCommit = this.repo.getCommit(params.commitId);
+      if (!targetCommit) {
+        throw new AppError("COMMIT_NOT_FOUND", `提交 ${params.commitId} 不存在`, 404);
+      }
+      if (targetCommit.parentCommitIds.length === 0) {
+        throw new AppError("VALIDATION_ERROR", "初始根提交无法再反向回滚", 400);
+      }
+
+      const targetSnap = this.getSnapshotForCommit(targetCommit.id);
+      const parentSnap = this.getSnapshotForCommit(targetCommit.parentCommitIds[0]);
+      const currentSnap = this.getSnapshotForCommit(branch.headCommitId);
+
+      // 3-way merge where base = targetCommit, ours = currentHead, theirs = targetCommit's parent
+      const revertMerge = threeWayMergeSnapshots(targetSnap, currentSnap, parentSnap);
+      if (revertMerge.hasConflicts) {
+        throw new AppError(
+          "MERGE_CONFLICT",
+          "反向回滚与后续修改存在冲突，请手动修改后提交",
+          409,
+          { data: { conflicts: revertMerge.conflicts } },
+        );
+      }
+
+      return this.commitSnapshotInTx({
+        branch,
+        newSnapshot: revertMerge.mergedSnapshot,
+        parentCommitIds: [branch.headCommitId],
+        userId: params.userId,
+        username: params.username,
+        message: params.message?.trim() || `回滚提交 ${targetCommit.id}：${targetCommit.message}`,
+        clearDraftForUserId: params.userId,
+      });
+    });
+  }
+
+  // --- Branch-scoped Skill Helpers (replaces direct disk mutation during multi-user collab) ---
+
+  listSkillsForBranch(userId: string, branchName: string): SkillMeta[] {
+    const view = this.getEffectiveBranchView(userId, branchName);
+    const updatedAt = view.runtimeState ? view.headCommit.createdAt : new Date().toISOString();
+    return Object.entries(view.snapshot.skills)
+      .map(([fileName, content]) => ({
+        name: fileName.slice(0, -3),
+        fileName,
+        sizeBytes: Buffer.byteLength(content, "utf8"),
+        updatedAt,
+      }))
+      .sort((a, b) => a.fileName.localeCompare(b.fileName, "zh-CN"));
+  }
+
+  getSkillForBranch(
+    userId: string,
+    branchName: string,
+    fileNameOrName: string,
+  ): SkillDocument | null {
+    const { name, fileName } = normalizeSkillFileName(fileNameOrName);
+    const view = this.getEffectiveBranchView(userId, branchName);
+    if (!(fileName in view.snapshot.skills)) return null;
+    const content = view.snapshot.skills[fileName];
+    return {
+      name,
+      fileName,
+      sizeBytes: Buffer.byteLength(content, "utf8"),
+      updatedAt: view.headCommit.createdAt,
+      content,
+    };
+  }
+
+  saveSkillForBranch(
+    userId: string,
+    branchName: string,
+    fileNameOrName: string,
+    content: string,
+  ): SkillDocument {
+    const { name, fileName } = normalizeSkillFileName(fileNameOrName);
+    const byteLength = Buffer.byteLength(content, "utf8");
+    if (byteLength > MAX_SKILL_FILE_BYTES) {
+      throw new SkillValidationError(
+        "SKILL_TOO_LARGE",
+        `Skill 文档体积超过上限（最大 ${MAX_SKILL_FILE_BYTES / 1024} KB）`,
+      );
+    }
+
+    const view = this.getEffectiveBranchView(userId, branchName);
+    if (view.branch.isProtected) {
+      throw new AppError(
+        "PROTECTED_BRANCH",
+        "受保护主干分支 main 禁止直接修改 Skill，请先切出开发分支",
+        403,
+      );
+    }
+
+    const nextSnapshot: WorkspaceAssetSnapshot = {
+      ...view.snapshot,
+      skills: {
+        ...view.snapshot.skills,
+        [fileName]: content,
+      },
+    };
+    const updated = this.saveBranchDraft({
+      userId,
+      branchName,
+      snapshot: nextSnapshot,
+    });
+
+    return {
+      name,
+      fileName,
+      sizeBytes: byteLength,
+      updatedAt: updated.headCommit.createdAt,
+      content,
+    };
+  }
+
+  deleteSkillForBranch(
+    userId: string,
+    branchName: string,
+    fileNameOrName: string,
+  ): boolean {
+    const { fileName } = normalizeSkillFileName(fileNameOrName);
+    const view = this.getEffectiveBranchView(userId, branchName);
+    if (view.branch.isProtected) {
+      throw new AppError(
+        "PROTECTED_BRANCH",
+        "受保护主干分支 main 禁止直接删除 Skill，请先切出开发分支",
+        403,
+      );
+    }
+    if (!(fileName in view.snapshot.skills)) {
+      return false;
+    }
+
+    const nextSkills = { ...view.snapshot.skills };
+    delete nextSkills[fileName];
+    this.saveBranchDraft({
+      userId,
+      branchName,
+      snapshot: { ...view.snapshot, skills: nextSkills },
+    });
+    return true;
+  }
+
+  matchSkillForBranch(
+    userId: string,
+    branchName: string,
+    domain: string,
+  ): SkillMatchResult {
+    const trimmed = domain.trim();
+    const normalizedName = trimmed.toLowerCase().endsWith(".md")
+      ? trimmed.slice(0, -3).trim()
+      : trimmed;
+
+    if (!normalizedName) {
+      return { domain, normalizedName: "", matched: false, skill: null };
+    }
+
+    const skills = this.listSkillsForBranch(userId, branchName);
+    const exact = skills.find((s) => s.name === normalizedName);
+    const chosen =
+      exact ??
+      skills.find((s) => s.name.toLowerCase() === normalizedName.toLowerCase());
+
+    if (!chosen) {
+      return { domain, normalizedName, matched: false, skill: null };
+    }
+
+    const doc = this.getSkillForBranch(userId, branchName, chosen.fileName);
+    return {
+      domain,
+      normalizedName,
+      matched: Boolean(doc),
+      skill: doc,
+    };
+  }
+}
