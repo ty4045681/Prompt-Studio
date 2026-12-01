@@ -85,7 +85,10 @@ function createSafeSecretCipher(options?: CreateAppContainerOptions): SecretCiph
 }
 
 export function createAppContainer(options?: CreateAppContainerOptions): AppContainer {
-  const dbPath = options?.dbPath ?? path.join(process.cwd(), "data", "studio.db");
+  const dbPath =
+    options?.dbPath ??
+    (process.env.STUDIO_DB_PATH?.trim() ||
+      path.join(process.cwd(), "data", "studio.db"));
   const db = openSqliteDatabase(dbPath);
   runMigrations(db);
 

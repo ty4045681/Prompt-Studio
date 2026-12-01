@@ -48,6 +48,7 @@ import type {
 interface Stage1PanelProps {
   inputs: Stage1Inputs;
   onChangeInputs: (next: Stage1Inputs) => void;
+  readOnly?: boolean;
   providers: ProviderPublicInfo[];
   overrides: ProviderUserOverridesMap;
   remoteModels?: RemoteModelsMap;
@@ -79,6 +80,7 @@ function tryFormatJson(value: string): { ok: true; text: string } | { ok: false 
 export function Stage1Panel({
   inputs,
   onChangeInputs,
+  readOnly = false,
   providers,
   overrides,
   remoteModels,
@@ -250,11 +252,12 @@ export function Stage1Panel({
                   <PromptEditorCard
                     systemPrompt={inputs.systemPrompt}
                     userPrompt={inputs.userPrompt}
-                    onChangeSystem={(val) => onChangeInputs({ ...inputs, systemPrompt: val })}
-                    onChangeUser={(val) => onChangeInputs({ ...inputs, userPrompt: val })}
+                    onChangeSystem={(val) => !readOnly && onChangeInputs({ ...inputs, systemPrompt: val })}
+                    onChangeUser={(val) => !readOnly && onChangeInputs({ ...inputs, userPrompt: val })}
                     variables={STAGE1_VARIABLES}
                     usedVariables={usageInfo.usedVariables}
                     appendedVariables={usageInfo.appendedVariables}
+                    readOnly={readOnly}
                     accent="stage1"
                   />
                 </div>
@@ -278,6 +281,7 @@ export function Stage1Panel({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          disabled={readOnly}
                           onClick={() => formatField("fenceData")}
                           className="h-7 gap-1 px-2 text-xs"
                         >
@@ -287,8 +291,9 @@ export function Stage1Panel({
                       </div>
                       <CodeEditor
                         value={inputs.fenceData}
-                        onChange={(val) => onChangeInputs({ ...inputs, fenceData: val })}
+                        onChange={(val) => !readOnly && onChangeInputs({ ...inputs, fenceData: val })}
                         language="json"
+                        readOnly={readOnly}
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 1 围栏数据"
@@ -302,6 +307,7 @@ export function Stage1Panel({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          disabled={readOnly}
                           onClick={() => formatField("dataSnapshot")}
                           className="h-7 gap-1 px-2 text-xs"
                         >
@@ -314,9 +320,10 @@ export function Stage1Panel({
                       <CodeEditor
                         value={inputs.dataSnapshot}
                         onChange={(val) =>
-                          onChangeInputs({ ...inputs, dataSnapshot: val })
+                          !readOnly && onChangeInputs({ ...inputs, dataSnapshot: val })
                         }
                         language="json"
+                        readOnly={readOnly}
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 1 真实数据快照"
@@ -327,9 +334,10 @@ export function Stage1Panel({
                       <CodeEditor
                         value={inputs.knowledgeBase}
                         onChange={(val) =>
-                          onChangeInputs({ ...inputs, knowledgeBase: val })
+                          !readOnly && onChangeInputs({ ...inputs, knowledgeBase: val })
                         }
                         language="markdown"
+                        readOnly={readOnly}
                         minHeight="392px"
                         maxHeight="490px"
                         ariaLabel="官方标准知识库"
@@ -340,9 +348,10 @@ export function Stage1Panel({
                       <CodeEditor
                         value={inputs.candidateDomains}
                         onChange={(val) =>
-                          onChangeInputs({ ...inputs, candidateDomains: val })
+                          !readOnly && onChangeInputs({ ...inputs, candidateDomains: val })
                         }
                         language="markdown"
+                        readOnly={readOnly}
                         minHeight="392px"
                         maxHeight="490px"
                         ariaLabel="决策域候选集"
@@ -382,9 +391,10 @@ export function Stage1Panel({
                     <CodeEditor
                       value={inputs.outputSchema}
                       onChange={(val) =>
-                        onChangeInputs({ ...inputs, outputSchema: val })
+                        !readOnly && onChangeInputs({ ...inputs, outputSchema: val })
                       }
                       language="markdown"
+                      readOnly={readOnly}
                       minHeight="130px"
                       maxHeight="220px"
                       ariaLabel="Stage 1 输出格式规范"

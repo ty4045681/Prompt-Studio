@@ -1,26 +1,65 @@
 "use client";
 
 import * as React from "react";
+import { useTheme } from "next-themes";
+import { GitBranch, GitMerge, Lock, X } from "lucide-react";
+import { useFontSize, type FontSizeLevel } from "@/components/font-size-provider";
 import { ComparisonPanel } from "@/components/studio/comparison-panel";
+import {
+  ConflictResolverDialog,
+  type ConflictContextPayload,
+} from "@/components/studio/conflict-resolver-dialog";
+import {
+  GitCollabSheet,
+  type GitSheetTab,
+} from "@/components/studio/git-collab-sheet";
+import { GovernanceSheet } from "@/components/studio/governance-sheet";
+import { LoginScreen } from "@/components/studio/login-screen";
+import {
+  MainUpdatePopupDialog,
+  type MainUpdateItem,
+} from "@/components/studio/main-update-popup-dialog";
 import { ProviderConfigSheet } from "@/components/studio/provider-config-sheet";
+import { SessionEvictedDialog } from "@/components/studio/session-evicted-dialog";
 import { SkillLibrarySheet } from "@/components/studio/skill-library-sheet";
 import { Stage1Panel } from "@/components/studio/stage1-panel";
 import { Stage2Panel } from "@/components/studio/stage2-panel";
 import { TopBar } from "@/components/studio/top-bar";
 import {
-  buildUserCredentialsPayload,
+  OVERRIDES_STORAGE_KEY,
   getProviderModels,
   isProviderReady,
   loadProviderOverrides,
-  saveProviderOverrides,
   type RemoteModelsMap,
   type Stage1RunView,
   type Stage2RunItemView,
 } from "@/components/studio/types";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { DEFAULT_TEMPERATURE } from "@/lib/constants";
+import { hasLegacyLocalOverrides } from "@/lib/collab-ui-helpers";
+import {
+  ACTIVITY_HEARTBEAT_INTERVAL_MS,
+  DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
+  DEFAULT_TEMPERATURE,
+  LOGOUT_FLUSH_TIMEOUT_MS,
+} from "@/lib/constants";
 import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
 import { renderStage2Prompt } from "@/lib/prompt-engine";
+import { SyncOutbox, type SyncOutboxStatus } from "@/lib/sync-outbox";
+import type { UserRole } from "@/modules/identity-session/domain/models";
+import type {
+  BranchRuntimeState,
+  ConflictResolutionChoice,
+  SnapshotDiff,
+  VcsBranchSummary,
+  VcsMergeRequest,
+  WorkspaceAssetSnapshot,
+} from "@/modules/version-control/domain/models";
+import type { EffectiveBranchView } from "@/modules/version-control/application/vcs-service";
+import type {
+  GlobalWorkspaceStatePayload,
+  ProviderSecretUpdateInput,
+} from "@/modules/workspace-sync/domain/models";
 import type {
   ComparisonGroup,
   ModelTarget,
@@ -33,21 +72,105 @@ import type {
   Stage2Inputs,
 } from "@/types/studio";
 
+interface AuthUserView {
+  id: string;
+  displayName: string;
+  role: UserRole;
+  sessionEpoch: number;
+}
+
+interface OutboxSyncPayload {
+  state: GlobalWorkspaceStatePayload;
+  branchSnapshot?: WorkspaceAssetSnapshot | null;
+  branchRuntimeState?: BranchRuntimeState | null;
+}
+
+const EMPTY_DIFF: SnapshotDiff = {
+  hasChanges: false,
+  fields: [],
+  skills: [],
+  summary: {
+    changedFields: [],
+    addedSkills: [],
+    modifiedSkills: [],
+    deletedSkills: [],
+    text: "无资产内容改动",
+  },
+};
+
+function overridesFromServerProviders(
+  providers: ProviderPublicInfo[],
+): ProviderUserOverridesMap {
+  const out: ProviderUserOverridesMap = {};
+  for (const p of providers) {
+    if (p.customBaseUrl || (p.customModels && p.customModels.length > 0)) {
+      out[p.id] = {
+        baseUrl: p.customBaseUrl || undefined,
+        customModels: p.customModels ?? [],
+      };
+    }
+  }
+  return out;
+}
+
+function buildSkillsMapFromBranchView(view: EffectiveBranchView): Record<string, string> {
+  return { ...(view.snapshot.skills ?? {}) };
+}
+
 export function StudioWorkspace() {
-  const [initializing, setInitializing] = React.useState(true);
+  const { theme, setTheme } = useTheme();
+  const { fontSize, setFontSize } = useFontSize();
+
+  const [booting, setBooting] = React.useState(true);
+  const [authUser, setAuthUser] = React.useState<AuthUserView | null>(null);
+  const [loginNotice, setLoginNotice] = React.useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = React.useState(false);
+
+  // Eviction modal
+  const [evictionState, setEvictionState] = React.useState<{
+    open: boolean;
+    username: string;
+    evictedByDevice?: string;
+  }>({ open: false, username: "" });
+
+  // Providers & models
   const [providers, setProviders] = React.useState<ProviderPublicInfo[]>([]);
   const [overrides, setOverrides] = React.useState<ProviderUserOverridesMap>({});
   const [remoteModels, setRemoteModels] = React.useState<RemoteModelsMap>({});
-  const [skills, setSkills] = React.useState<SkillMeta[]>([]);
-  const [groups, setGroups] = React.useState<ComparisonGroup[]>([]);
-  const [selectedGroupHash, setSelectedGroupHash] = React.useState<string | null>(
-    null,
-  );
+  const [legacyLocalOverrides, setLegacyLocalOverrides] =
+    React.useState<ProviderUserOverridesMap>({});
 
-  // Drawers
+  // VCS & Collaboration
+  const [activeBranch, setActiveBranch] = React.useState<string>("main");
+  const [isMainBranch, setIsMainBranch] = React.useState<boolean>(true);
+  const [headCommitId, setHeadCommitId] = React.useState<string>("");
+  const [isDirtyBranch, setIsDirtyBranch] = React.useState<boolean>(false);
+  const [behindCount, setBehindCount] = React.useState<number>(0);
+  const [aheadCount, setAheadCount] = React.useState<number>(0);
+  const [diffFromHead, setDiffFromHead] = React.useState<SnapshotDiff>(EMPTY_DIFF);
+  const [branches, setBranches] = React.useState<VcsBranchSummary[]>([]);
+  const [mergeRequests, setMergeRequests] = React.useState<VcsMergeRequest[]>([]);
+  const [skillsMap, setSkillsMap] = React.useState<Record<string, string>>({});
+  const [skills, setSkills] = React.useState<SkillMeta[]>([]);
+
+  // Notifications
+  const [notifications, setNotifications] = React.useState<MainUpdateItem[]>([]);
+  const [unreadCount, setUnreadCount] = React.useState(0);
+  const [lastSeenSeq, setLastSeenSeq] = React.useState(0);
+  const [pendingPopupUpdates, setPendingPopupUpdates] = React.useState<MainUpdateItem[]>([]);
+  const [liveMainBanner, setLiveMainBanner] = React.useState<MainUpdateItem | null>(null);
+
+  // Drawers & Modals
   const [skillsSheetOpen, setSkillsSheetOpen] = React.useState(false);
   const [skillFocusName, setSkillFocusName] = React.useState<string | null>(null);
   const [providersSheetOpen, setProvidersSheetOpen] = React.useState(false);
+  const [gitSheetOpen, setGitSheetOpen] = React.useState(false);
+  const [gitSheetTab, setGitSheetTab] = React.useState<GitSheetTab>("branches");
+  const [gitFocusCommitId, setGitFocusCommitId] = React.useState<string | null>(null);
+  const [governanceSheetOpen, setGovernanceSheetOpen] = React.useState(false);
+  const [conflictContext, setConflictContext] =
+    React.useState<ConflictContextPayload | null>(null);
+  const [resolvingConflict, setResolvingConflict] = React.useState(false);
 
   // Stage 1 state
   const [stage1Inputs, setStage1Inputs] =
@@ -82,6 +205,8 @@ export function StudioWorkspace() {
     outputSchema: DEFAULT_STAGE2_PROMPT.outputSchema,
   });
   const [stage2Locked, setStage2Locked] = React.useState(false);
+  const [stage2LockedInputs, setStage2LockedInputs] =
+    React.useState<Stage2Inputs | null>(null);
   const [syncFence, setSyncFence] = React.useState(true);
   const [syncSnapshot, setSyncSnapshot] = React.useState(true);
   const [skillMatchStatus, setSkillMatchStatus] = React.useState<
@@ -100,12 +225,103 @@ export function StudioWorkspace() {
   const [savingComparison, setSavingComparison] = React.useState(false);
   const [justSavedGroup, setJustSavedGroup] = React.useState(false);
 
-  const hasStage1Result = Boolean(
-    stage1Result || stage2Inputs.stage1Result.recommended_domain.trim(),
-  );
+  // Comparisons
+  const [groups, setGroups] = React.useState<ComparisonGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = React.useState<string | null>(null);
+  const [comparisonScope, setComparisonScope] = React.useState<
+    "mine" | "branch" | "team"
+  >("mine");
+  const [comparisonViewMode, setComparisonViewMode] = React.useState<
+    "table" | "cards"
+  >("table");
 
+  // Sync status
+  const [syncStatus, setSyncStatus] = React.useState<SyncOutboxStatus>({
+    revision: 1,
+    inFlight: false,
+    hasPending: false,
+    frozen: false,
+    lastError: null,
+    lastSavedAt: null,
+  });
+
+  const applyingHydrationRef = React.useRef(false);
   const overridesRef = React.useRef(overrides);
   overridesRef.current = overrides;
+  const authUserRef = React.useRef(authUser);
+  authUserRef.current = authUser;
+  const latestPayloadRef = React.useRef<OutboxSyncPayload | null>(null);
+  const outboxRef = React.useRef<SyncOutbox<OutboxSyncPayload> | null>(null);
+
+  const handleAuthInvalidated = React.useCallback(
+    (
+      errorCode: "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED",
+      _message: string,
+      detail?: Record<string, unknown>,
+    ) => {
+      outboxRef.current?.freeze();
+      if (errorCode === "SESSION_EVICTED") {
+        setEvictionState({
+          open: true,
+          username:
+            (detail?.username as string | undefined) ??
+            authUserRef.current?.displayName ??
+            "",
+          evictedByDevice: detail?.evictedByDevice as string | undefined,
+        });
+      } else {
+        setAuthUser(null);
+        setLoginNotice(
+          errorCode === "SESSION_EXPIRED"
+            ? "超过 1 小时无操作，系统已自动登出，请重新登录以恢复工作区。"
+            : null,
+        );
+      }
+    },
+    [],
+  );
+
+  const ensureOutbox = React.useCallback(
+    (initialRevision: number) => {
+      if (!outboxRef.current) {
+        outboxRef.current = new SyncOutbox<OutboxSyncPayload>({
+          initialRevision,
+          sender: async ({ expectedRevision, payload }) => {
+            const res = await fetch("/api/workspace/state", {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                expectedRevision,
+                ...payload,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+              return {
+                ok: false,
+                errorCode: data.errorCode ?? "ERROR",
+                message: data.message ?? "保存工作区失败",
+                currentRevision: data.data?.currentRevision,
+                detail: data.data,
+              };
+            }
+            if (data.branchView) {
+              setIsDirtyBranch(Boolean(data.branchView.isDirty));
+              setDiffFromHead(data.branchView.diffFromHead ?? EMPTY_DIFF);
+              setHeadCommitId(data.branchView.headCommit?.id ?? "");
+            }
+            return { ok: true, revision: data.workspaceState.revision as number };
+          },
+          onStatusChange: setSyncStatus,
+          onAuthInvalidated: handleAuthInvalidated,
+        });
+      } else {
+        outboxRef.current.resetRevision(initialRevision);
+      }
+      return outboxRef.current;
+    },
+    [handleAuthInvalidated],
+  );
 
   const fetchModelsForProvider = React.useCallback(
     async (
@@ -124,15 +340,26 @@ export function StudioWorkspace() {
       }));
 
       try {
+        const userCredentials: Record<string, { apiKey?: string; baseUrl?: string }> = {};
+        for (const [pid, cfg] of Object.entries(effectiveOverrides)) {
+          if (!cfg) continue;
+          if (cfg.apiKey?.trim() || cfg.baseUrl?.trim()) {
+            userCredentials[pid] = {
+              ...(cfg.apiKey?.trim() ? { apiKey: cfg.apiKey.trim() } : {}),
+              ...(cfg.baseUrl?.trim() ? { baseUrl: cfg.baseUrl.trim() } : {}),
+            };
+          }
+        }
         const res = await fetch("/api/providers/models", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            providerId,
-            userCredentials: buildUserCredentialsPayload(effectiveOverrides),
-          }),
+          body: JSON.stringify({ providerId, userCredentials }),
         });
         const data = await res.json();
+        if (res.status === 401) {
+          handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
+          return;
+        }
         if (!data.ok || !Array.isArray(data.models)) {
           setRemoteModels((prev) => ({
             ...prev,
@@ -166,7 +393,7 @@ export function StudioWorkspace() {
         }));
       }
     },
-    [],
+    [handleAuthInvalidated],
   );
 
   const fetchAllReadyModels = React.useCallback(
@@ -185,60 +412,478 @@ export function StudioWorkspace() {
     [fetchModelsForProvider],
   );
 
-  // Initial load: providers, preset (also seeds default skills), skills, experiments, localStorage overrides
-  React.useEffect(() => {
-    const localOverrides = loadProviderOverrides();
-    setOverrides(localOverrides);
-
-    void (async () => {
+  const applyBootstrapData = React.useCallback(
+    (data: {
+      user?: AuthUserView;
+      workspaceState: GlobalWorkspaceStatePayload;
+      branchView: EffectiveBranchView;
+      branches: VcsBranchSummary[];
+      providers: ProviderPublicInfo[];
+      pendingMainUpdates?: MainUpdateItem[];
+      notifications?: MainUpdateItem[];
+      unreadCount?: number;
+      notificationCursor?: { lastSeenSeq: number };
+      mergeRequests?: VcsMergeRequest[];
+      groups?: ComparisonGroup[];
+    }) => {
+      applyingHydrationRef.current = true;
       try {
-        const [provRes, presetRes, expRes] = await Promise.all([
-          fetch("/api/providers"),
-          fetch("/api/presets/default"),
-          fetch("/api/experiments"),
-        ]);
-        const [provData, presetData, expData] = await Promise.all([
-          provRes.json(),
-          presetRes.json(),
-          expRes.json(),
-        ]);
-
-        if (provData.ok && Array.isArray(provData.providers)) {
-          const loadedProviders = provData.providers as ProviderPublicInfo[];
-          setProviders(loadedProviders);
-
-          // Background fetch available models for ready providers
-          fetchAllReadyModels(loadedProviders, localOverrides);
+        if (data.user) {
+          setAuthUser(data.user);
         }
 
-        if (presetData.ok && presetData.preset) {
-          setStage1Inputs(presetData.preset.stage1);
-          setStage2Inputs((prev) => ({
-            ...prev,
-            systemPrompt: presetData.preset.stage2.systemPrompt,
-            userPrompt: presetData.preset.stage2.userPrompt,
-            outputSchema: presetData.preset.stage2.outputSchema,
-            fenceData: presetData.preset.stage1.fenceData,
-            dataSnapshot: presetData.preset.stage1.dataSnapshot,
-          }));
-          if (Array.isArray(presetData.skills)) {
-            setSkills(presetData.skills);
+        const ws = data.workspaceState;
+        const bv = data.branchView;
+        ensureOutbox(ws.revision);
+
+        setActiveBranch(bv.branch.name);
+        setIsMainBranch(bv.branch.isProtected);
+        setHeadCommitId(bv.headCommit.id);
+        setIsDirtyBranch(bv.isDirty);
+        setBehindCount(bv.behindCount);
+        setAheadCount(bv.aheadCount);
+        setDiffFromHead(bv.diffFromHead);
+        setBranches(data.branches);
+        if (data.mergeRequests) setMergeRequests(data.mergeRequests);
+
+        const nextSkillsMap = buildSkillsMapFromBranchView(bv);
+        setSkillsMap(nextSkillsMap);
+        setSkills(
+          Object.entries(nextSkillsMap)
+            .map(([fileName, content]) => ({
+              name: fileName.slice(0, -3),
+              fileName,
+              sizeBytes: new Blob([content]).size,
+              updatedAt: bv.headCommit.createdAt,
+            }))
+            .sort((a, b) => a.fileName.localeCompare(b.fileName, "zh-CN")),
+        );
+
+        const snap = bv.snapshot;
+        setStage1Inputs({
+          systemPrompt: snap.stage1SystemPrompt,
+          userPrompt: snap.stage1UserPrompt,
+          fenceData: snap.stage1FenceData,
+          dataSnapshot: snap.stage1DataSnapshot,
+          knowledgeBase: snap.stage1KnowledgeBase,
+          candidateDomains: snap.stage1CandidateDomains,
+          outputSchema: snap.stage1OutputSchema,
+        });
+
+        const rt = bv.runtimeState;
+        setStage1Target(ws.stage1Target);
+        setStage1Temp(ws.stage1Temp);
+        setStage1Result((rt.stage1Result as Stage1RunView | null) ?? null);
+        setStage1Error(rt.stage1Error ?? null);
+
+        setStage2ParallelMode(ws.stage2ParallelMode);
+        setStage2SingleTarget(ws.stage2SingleTarget);
+        setStage2MultiTargets(ws.stage2MultiTargets);
+        setStage2Temp(ws.stage2Temp);
+
+        setStage2Locked(rt.stage2Locked);
+        setStage2LockedInputs(rt.stage2LockedInputs);
+        setSyncFence(rt.syncFence);
+        setSyncSnapshot(rt.syncSnapshot);
+        setSkillMatchStatus(rt.skillMatchStatus);
+        setStage2Runs((rt.stage2Runs as Stage2RunItemView[]) ?? []);
+        setStage2LastPrompt(rt.stage2LastPrompt ?? null);
+        setJustSavedGroup(rt.justSavedGroup);
+
+        if (rt.stage2Locked && rt.stage2LockedInputs) {
+          setStage2Inputs(rt.stage2LockedInputs);
+        } else {
+          setStage2Inputs({
+            stage1Result: rt.stage2Stage1Result,
+            systemPrompt: snap.stage2SystemPrompt,
+            userPrompt: snap.stage2UserPrompt,
+            skillName: rt.stage2SkillName,
+            skillContent: rt.stage2SkillContent,
+            fenceData: rt.syncFence ? snap.stage1FenceData : rt.stage2FenceData,
+            dataSnapshot: rt.syncSnapshot
+              ? snap.stage1DataSnapshot
+              : rt.stage2DataSnapshot,
+            outputSchema: snap.stage2OutputSchema,
+          });
+        }
+
+        setProviders(data.providers);
+        const serverOverrides = overridesFromServerProviders(data.providers);
+        setOverrides(serverOverrides);
+        setLegacyLocalOverrides(loadProviderOverrides());
+        fetchAllReadyModels(data.providers, serverOverrides);
+
+        setComparisonScope(ws.comparisonUi.scope);
+        setComparisonViewMode(ws.comparisonUi.viewMode);
+        setSelectedGroupId(ws.comparisonUi.selectedGroupId);
+        if (data.groups) {
+          setGroups(data.groups);
+          if (!ws.comparisonUi.selectedGroupId && data.groups[0]) {
+            setSelectedGroupId(data.groups[0].id);
           }
         }
 
-        if (expData.ok && Array.isArray(expData.groups)) {
-          setGroups(expData.groups);
-          if (expData.groups[0]) {
-            setSelectedGroupHash(expData.groups[0].inputHash);
-          }
+        if (data.notifications) setNotifications(data.notifications);
+        if (typeof data.unreadCount === "number") setUnreadCount(data.unreadCount);
+        if (data.notificationCursor) setLastSeenSeq(data.notificationCursor.lastSeenSeq);
+        if (data.pendingMainUpdates && data.pendingMainUpdates.length > 0) {
+          setPendingPopupUpdates(data.pendingMainUpdates);
+        }
+
+        if (ws.uiPreferences.theme && ws.uiPreferences.theme !== theme) {
+          setTheme(ws.uiPreferences.theme);
+        }
+        if (ws.uiPreferences.fontSize && ws.uiPreferences.fontSize !== fontSize) {
+          setFontSize(ws.uiPreferences.fontSize as FontSizeLevel);
         }
       } finally {
-        setInitializing(false);
+        setTimeout(() => {
+          applyingHydrationRef.current = false;
+        }, 0);
       }
-    })();
+    },
+    [ensureOutbox, fetchAllReadyModels, fontSize, setFontSize, setTheme, theme],
+  );
+
+  const loadBootstrap = React.useCallback(async () => {
+    try {
+      const res = await fetch("/api/workspace/bootstrap");
+      if (res.status === 401) {
+        const data = await res.json();
+        setAuthUser(null);
+        if (data.errorCode === "SESSION_EXPIRED") {
+          setLoginNotice("超过 1 小时无操作，系统已自动登出，请重新登录。");
+        }
+        return false;
+      }
+      const data = await res.json();
+      if (data.ok) {
+        applyBootstrapData(data);
+        return true;
+      }
+      return false;
+    } finally {
+      setBooting(false);
+    }
+  }, [applyBootstrapData]);
+
+  React.useEffect(() => {
+    void loadBootstrap();
   }, []);
 
-  // Auto-select and reconcile available models across providers (ready providers first, OpenRouter first)
+  const refreshGroups = React.useCallback(
+    async (scope = comparisonScope, branch = activeBranch) => {
+      const res = await fetch(
+        `/api/experiments?scope=${encodeURIComponent(scope)}&branch=${encodeURIComponent(branch)}`,
+      );
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.groups)) {
+        setGroups(data.groups);
+      }
+    },
+    [comparisonScope, activeBranch],
+  );
+
+  // Build current sync payload snapshot
+  const buildCurrentSyncPayload = React.useCallback((): OutboxSyncPayload => {
+    const resolvedTheme =
+      theme === "dark" || theme === "system" ? theme : "light";
+    const globalState: GlobalWorkspaceStatePayload = {
+      activeBranch,
+      revision: outboxRef.current?.getStatus().revision ?? 1,
+      stage1Target,
+      stage1Temp,
+      stage1Collapsed: false,
+      stage2ParallelMode,
+      stage2SingleTarget,
+      stage2MultiTargets,
+      stage2Temp,
+      stage2Collapsed: false,
+      comparisonUi: {
+        selectedGroupId,
+        scope: comparisonScope,
+        viewMode: comparisonViewMode,
+      },
+      uiPreferences: {
+        theme: resolvedTheme,
+        fontSize,
+      },
+    };
+
+    const branchSnapshot: WorkspaceAssetSnapshot = {
+      stage1SystemPrompt: stage1Inputs.systemPrompt,
+      stage1UserPrompt: stage1Inputs.userPrompt,
+      stage1FenceData: stage1Inputs.fenceData,
+      stage1DataSnapshot: stage1Inputs.dataSnapshot,
+      stage1KnowledgeBase: stage1Inputs.knowledgeBase,
+      stage1CandidateDomains: stage1Inputs.candidateDomains,
+      stage1OutputSchema: stage1Inputs.outputSchema,
+      stage2SystemPrompt: stage2Inputs.systemPrompt,
+      stage2UserPrompt: stage2Inputs.userPrompt,
+      stage2OutputSchema: stage2Inputs.outputSchema,
+      skills: skillsMap,
+    };
+
+    const branchRuntimeState: BranchRuntimeState = {
+      stage1Result,
+      stage1Error,
+      stage2Stage1Result: stage2Inputs.stage1Result,
+      stage2FenceData: stage2Inputs.fenceData,
+      stage2DataSnapshot: stage2Inputs.dataSnapshot,
+      stage2SkillName: stage2Inputs.skillName,
+      stage2SkillContent: stage2Inputs.skillContent,
+      stage2Locked,
+      stage2LockedInputs,
+      syncFence,
+      syncSnapshot,
+      skillMatchStatus,
+      stage2Runs,
+      stage2LastPrompt,
+      justSavedGroup,
+    };
+
+    return {
+      state: globalState,
+      branchSnapshot: isMainBranch ? undefined : branchSnapshot,
+      branchRuntimeState,
+    };
+  }, [
+    activeBranch,
+    comparisonScope,
+    comparisonViewMode,
+    fontSize,
+    isMainBranch,
+    justSavedGroup,
+    selectedGroupId,
+    skillMatchStatus,
+    skillsMap,
+    stage1Error,
+    stage1Inputs,
+    stage1Result,
+    stage1Target,
+    stage1Temp,
+    stage2Inputs,
+    stage2LastPrompt,
+    stage2Locked,
+    stage2LockedInputs,
+    stage2MultiTargets,
+    stage2ParallelMode,
+    stage2Runs,
+    stage2SingleTarget,
+    stage2Temp,
+    syncFence,
+    syncSnapshot,
+    theme,
+  ]);
+
+  React.useEffect(() => {
+    if (!authUser) return;
+    latestPayloadRef.current = buildCurrentSyncPayload();
+  }, [authUser, buildCurrentSyncPayload]);
+
+  // Debounced autosave when text/prompt/inputs change
+  React.useEffect(() => {
+    if (!authUser || booting || applyingHydrationRef.current || evictionState.open) return;
+    outboxRef.current?.scheduleDebounced(buildCurrentSyncPayload());
+  }, [stage1Inputs, stage2Inputs, skillsMap]);
+
+  // Immediate flush on discrete control/runtime changes
+  React.useEffect(() => {
+    if (!authUser || booting || applyingHydrationRef.current || evictionState.open) return;
+    void outboxRef.current?.flushNow(buildCurrentSyncPayload());
+  }, [
+    stage1Target,
+    stage1Temp,
+    stage1Result,
+    stage1Error,
+    stage2ParallelMode,
+    stage2SingleTarget,
+    stage2MultiTargets,
+    stage2Temp,
+    stage2Locked,
+    syncFence,
+    syncSnapshot,
+    skillMatchStatus,
+    stage2Runs,
+    justSavedGroup,
+    comparisonScope,
+    comparisonViewMode,
+    selectedGroupId,
+    theme,
+    fontSize,
+  ]);
+
+  // SSE stream connection
+  React.useEffect(() => {
+    if (!authUser || evictionState.open) return;
+    const es = new EventSource("/api/events/stream");
+
+    es.addEventListener("session_evicted", (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data) as {
+          username?: string;
+          replacedByDevice?: string;
+        };
+        outboxRef.current?.freeze();
+        es.close();
+        setEvictionState({
+          open: true,
+          username: data.username ?? authUser.displayName,
+          evictedByDevice: data.replacedByDevice,
+        });
+      } catch {
+        // ignore parse error
+      }
+    });
+
+    es.addEventListener("session_expired", () => {
+      outboxRef.current?.freeze();
+      es.close();
+      setAuthUser(null);
+      setLoginNotice("超过 1 小时无操作，系统已自动登出，请重新登录。");
+    });
+
+    es.addEventListener("main_updated", (e) => {
+      try {
+        const payload = JSON.parse((e as MessageEvent).data) as {
+          seq: number;
+          commitId: string;
+          sourceBranch: string;
+          actorUserId: string;
+          actorUsername: string;
+          summary: string;
+        };
+        if (payload.actorUserId === authUser.id) return;
+        const item: MainUpdateItem = {
+          seq: payload.seq,
+          commitId: payload.commitId,
+          sourceBranch: payload.sourceBranch,
+          actorUsername: payload.actorUsername,
+          title: `主干 main 更新（来自 ${payload.sourceBranch}）`,
+          summary: { text: payload.summary },
+          createdAt: new Date().toISOString(),
+        };
+        setLiveMainBanner(item);
+        setNotifications((prev) => [item, ...prev.filter((n) => n.seq !== item.seq)]);
+        setUnreadCount((c) => c + 1);
+        void fetch("/api/notifications/ack-live", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seq: payload.seq }),
+        });
+        void fetch("/api/vcs/branches")
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok && Array.isArray(d.branches)) setBranches(d.branches);
+          });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("role_changed", (e) => {
+      try {
+        const payload = JSON.parse((e as MessageEvent).data) as {
+          newRole: UserRole;
+        };
+        setAuthUser((prev) => (prev ? { ...prev, role: payload.newRole } : prev));
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("mr_updated", () => {
+      void fetch("/api/vcs/merge-requests")
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.ok && Array.isArray(d.mergeRequests)) {
+            setMergeRequests(d.mergeRequests);
+          }
+        });
+    });
+
+    return () => {
+      es.close();
+    };
+  }, [authUser, evictionState.open]);
+
+  // 60s throttled activity heartbeat + 60m local idle timer fallback
+  React.useEffect(() => {
+    if (!authUser || evictionState.open) return;
+
+    let lastSentAt = Date.now();
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        outboxRef.current?.freeze();
+        void fetch("/api/auth/logout", { method: "POST" });
+        setAuthUser(null);
+        setLoginNotice("超过 1 小时无操作，系统已自动登出，请重新登录。");
+      }, DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS * 1000);
+    };
+
+    const onActivity = () => {
+      resetIdleTimer();
+      const now = Date.now();
+      if (now - lastSentAt >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
+        lastSentAt = now;
+        void fetch("/api/auth/heartbeat", { method: "POST" }).then(async (res) => {
+          if (res.status === 401) {
+            const data = await res.json();
+            handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
+          }
+        });
+      }
+    };
+
+    resetIdleTimer();
+    window.addEventListener("pointerdown", onActivity, { passive: true });
+    window.addEventListener("keydown", onActivity, { passive: true });
+    window.addEventListener("scroll", onActivity, { passive: true });
+
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
+      window.removeEventListener("scroll", onActivity);
+    };
+  }, [authUser, evictionState.open, handleAuthInvalidated]);
+
+  // Keepalive flush on tab hidden or pagehide (critical for mobile handoff)
+  React.useEffect(() => {
+    if (!authUser || evictionState.open) return;
+
+    const keepaliveFlush = () => {
+      const payload = latestPayloadRef.current;
+      const status = outboxRef.current?.getStatus();
+      if (!payload || status?.frozen) return;
+      if (!status?.hasPending && !status?.inFlight) return;
+      void fetch("/api/workspace/state", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        keepalive: true,
+        body: JSON.stringify({
+          expectedRevision: status.revision,
+          ...payload,
+        }),
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") keepaliveFlush();
+    };
+    window.addEventListener("pagehide", keepaliveFlush);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.removeEventListener("pagehide", keepaliveFlush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [authUser, evictionState.open]);
+
+  // Auto-select & reconcile models across providers
   React.useEffect(() => {
     if (providers.length === 0) return;
 
@@ -280,7 +925,7 @@ export function StudioWorkspace() {
     });
   }, [providers, overrides, remoteModels]);
 
-  // Elapsed timers during inference
+  // Inference elapsed timers
   React.useEffect(() => {
     if (!stage1Running) return;
     const start = Date.now();
@@ -295,7 +940,7 @@ export function StudioWorkspace() {
     return () => clearInterval(timer);
   }, [stage2Running]);
 
-  // Sync Stage 1 fenceData & dataSnapshot to Stage 2 when enabled and unlocked
+  // Sync Stage 1 fenceData & dataSnapshot to Stage 2
   React.useEffect(() => {
     if (stage2Locked) return;
     setStage2Inputs((prev) => ({
@@ -311,51 +956,159 @@ export function StudioWorkspace() {
     stage2Locked,
   ]);
 
-  const matchSkillForDomain = React.useCallback(async (domain: string) => {
-    const trimmed = domain.trim();
-    if (!trimmed) {
-      setSkillMatchStatus("missing");
-      setStage2Inputs((prev) => ({ ...prev, skillName: null, skillContent: "" }));
-      return;
-    }
-    try {
-      const res = await fetch(
-        `/api/skills/match?domain=${encodeURIComponent(trimmed)}`,
-      );
-      const data = await res.json();
-      if (data.ok && data.matched && data.skill) {
-        setSkillMatchStatus("matched");
-        setStage2Inputs((prev) => ({
-          ...prev,
-          skillName: data.skill.fileName,
-          skillContent: data.skill.content,
-        }));
-      } else {
+  const matchSkillForDomain = React.useCallback(
+    async (domain: string) => {
+      const trimmed = domain.trim();
+      if (!trimmed) {
         setSkillMatchStatus("missing");
-        setStage2Inputs((prev) => ({
-          ...prev,
-          skillName: null,
-          skillContent: "",
-        }));
+        setStage2Inputs((prev) => ({ ...prev, skillName: null, skillContent: "" }));
+        return;
       }
-    } catch {
-      setSkillMatchStatus("missing");
-    }
-  }, []);
+      try {
+        const res = await fetch(
+          `/api/skills/match?domain=${encodeURIComponent(trimmed)}&branch=${encodeURIComponent(activeBranch)}`,
+        );
+        const data = await res.json();
+        if (data.ok && data.matched && data.skill) {
+          setSkillMatchStatus("matched");
+          setStage2Inputs((prev) => ({
+            ...prev,
+            skillName: data.skill.fileName,
+            skillContent: data.skill.content,
+          }));
+        } else {
+          setSkillMatchStatus("missing");
+          setStage2Inputs((prev) => ({
+            ...prev,
+            skillName: null,
+            skillContent: "",
+          }));
+        }
+      } catch {
+        setSkillMatchStatus("missing");
+      }
+    },
+    [activeBranch],
+  );
 
-  // Re-match Skill whenever domain changes in Stage 2 (unless locked or manually set to fallback/bare)
   const stage2Domain = stage2Inputs.stage1Result.recommended_domain;
   React.useEffect(() => {
-    if (!stage2Domain.trim() || stage2Locked) return;
+    if (!authUser || !stage2Domain.trim() || stage2Locked) return;
     void matchSkillForDomain(stage2Domain);
-  }, [stage2Domain, stage2Locked, matchSkillForDomain]);
+  }, [authUser, stage2Domain, stage2Locked, matchSkillForDomain]);
 
-  const handleSaveOverrides = (next: ProviderUserOverridesMap) => {
-    setOverrides(next);
-    saveProviderOverrides(next);
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await outboxRef.current?.flushBeforeLogout(LOGOUT_FLUSH_TIMEOUT_MS);
+      outboxRef.current?.freeze();
+      await fetch("/api/auth/logout", { method: "POST" });
+      setAuthUser(null);
+      setEvictionState({ open: false, username: "" });
+      setLoginNotice(null);
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const handleEvictedLogout = async () => {
+    outboxRef.current?.freeze();
+    await fetch("/api/auth/logout", { method: "POST" });
+    setEvictionState({ open: false, username: "" });
+    setAuthUser(null);
+  };
+
+  const handleEvictedRelogin = async () => {
+    const targetName = evictionState.username || authUser?.displayName || "";
+    if (!targetName) return;
+    const res = await fetch("/api/auth/relogin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: targetName }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      setEvictionState({ open: false, username: "" });
+      await loadBootstrap();
+    }
+  };
+
+  const handleSwitchBranch = async (branchName: string) => {
+    await outboxRef.current?.flushNow(buildCurrentSyncPayload());
+    const res = await fetch("/api/workspace/switch-branch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ branchName }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      applyBootstrapData(data);
+      if (comparisonScope === "branch") {
+        void refreshGroups("branch", branchName);
+      }
+    }
+  };
+
+  const handleCreateBranchFromMain = async () => {
+    const base = `feat/${(authUser?.displayName ?? "dev").toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
+    const res = await fetch("/api/vcs/branches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: base, fromRef: "main", switchToBranch: true }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      await loadBootstrap();
+      setGitSheetTab("branches");
+      setGitSheetOpen(true);
+    }
+  };
+
+  const handleSaveProviderConfigs = async (
+    payload: Partial<Record<ProviderId, ProviderSecretUpdateInput>>,
+    nextOverrides: ProviderUserOverridesMap,
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const res = await fetch("/api/providers", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ overrides: payload }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      return { ok: false, message: data.message ?? "保存失败" };
+    }
+    setProviders(data.providers);
+    setOverrides(nextOverrides);
+    return { ok: true };
+  };
+
+  const handleImportLegacyOverrides = async () => {
+    const payload: Partial<Record<ProviderId, ProviderSecretUpdateInput>> = {};
+    for (const [pid, cfg] of Object.entries(legacyLocalOverrides)) {
+      if (!cfg) continue;
+      payload[pid as ProviderId] = {
+        ...(cfg.apiKey?.trim() ? { apiKey: cfg.apiKey.trim() } : {}),
+        ...(cfg.baseUrl?.trim() ? { baseUrl: cfg.baseUrl.trim() } : {}),
+        customModels: cfg.customModels ?? [],
+      };
+    }
+    const res = await handleSaveProviderConfigs(payload, {
+      ...overrides,
+      ...legacyLocalOverrides,
+    });
+    if (res.ok) {
+      try {
+        window.localStorage.removeItem(OVERRIDES_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      setLegacyLocalOverrides({});
+      await loadBootstrap();
+    }
   };
 
   const handleResetDefault = async () => {
+    if (isMainBranch) return;
     const res = await fetch("/api/presets/default");
     const data = await res.json();
     if (!data.ok || !data.preset) return;
@@ -363,6 +1116,7 @@ export function StudioWorkspace() {
     setStage1Result(null);
     setStage1Error(null);
     setStage2Locked(false);
+    setStage2LockedInputs(null);
     setSyncFence(true);
     setSyncSnapshot(true);
     setStage2Runs([]);
@@ -401,10 +1155,13 @@ export function StudioWorkspace() {
           inputs: stage1Inputs,
           target: stage1Target,
           temperature: stage1Temp,
-          userCredentials: buildUserCredentialsPayload(overrides),
         }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
+        return;
+      }
       if (!data.ok) {
         setStage1Error({
           errorCode: data.errorCode ?? "ERROR",
@@ -462,10 +1219,13 @@ export function StudioWorkspace() {
           inputs: stage2Inputs,
           targets,
           temperature: stage2Temp,
-          userCredentials: buildUserCredentialsPayload(overrides),
         }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
+        return;
+      }
       if (!data.ok) {
         setStage2Runs([
           {
@@ -531,6 +1291,8 @@ export function StudioWorkspace() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          branchName: activeBranch,
+          baseCommitId: headCommitId || undefined,
           stage1Inputs,
           stage1Output: stage2Inputs.stage1Result,
           stage2Inputs,
@@ -549,9 +1311,9 @@ export function StudioWorkspace() {
       });
       const data = await res.json();
       if (data.ok && Array.isArray(data.groups)) {
-        setGroups(data.groups);
-        if (data.group?.inputHash) {
-          setSelectedGroupHash(data.group.inputHash);
+        await refreshGroups(comparisonScope, activeBranch);
+        if (data.group?.id) {
+          setSelectedGroupId(data.group.id);
         }
         setJustSavedGroup(true);
       }
@@ -563,11 +1325,15 @@ export function StudioWorkspace() {
   const handleQuickUploadSkill = async (file: File) => {
     const formData = new FormData();
     formData.set("overwrite", "true");
+    formData.set("branchName", activeBranch);
     formData.append("files", file);
     const res = await fetch("/api/skills", { method: "POST", body: formData });
     const data = await res.json();
     if (data.ok && Array.isArray(data.skills)) {
       setSkills(data.skills);
+      if (data.branchView?.snapshot?.skills) {
+        setSkillsMap(data.branchView.snapshot.skills);
+      }
       if (stage2Inputs.stage1Result.recommended_domain) {
         await matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain);
       }
@@ -575,7 +1341,9 @@ export function StudioWorkspace() {
   };
 
   const handleSelectFallbackSkill = async (fileName: string) => {
-    const res = await fetch(`/api/skills/${encodeURIComponent(fileName)}`);
+    const res = await fetch(
+      `/api/skills/${encodeURIComponent(fileName)}?branch=${encodeURIComponent(activeBranch)}`,
+    );
     const data = await res.json();
     if (data.ok && data.skill) {
       setSkillMatchStatus("fallback");
@@ -596,16 +1364,17 @@ export function StudioWorkspace() {
     }));
   };
 
-  const handleSkillsChanged = (nextSkills: SkillMeta[]) => {
+  const handleSkillsChanged = async (nextSkills: SkillMeta[]) => {
     setSkills(nextSkills);
+    await loadBootstrap();
     if (!stage2Locked && stage2Inputs.stage1Result.recommended_domain) {
       void matchSkillForDomain(stage2Inputs.stage1Result.recommended_domain);
     }
   };
 
-  const handleRenameGroup = async (hash: string, title: string) => {
+  const handleRenameGroup = async (groupId: string, title: string) => {
     const res = await fetch(
-      `/api/experiments/groups/${encodeURIComponent(hash)}`,
+      `/api/experiments/groups/${encodeURIComponent(groupId)}?scope=${encodeURIComponent(comparisonScope)}&branch=${encodeURIComponent(activeBranch)}`,
       {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -619,13 +1388,71 @@ export function StudioWorkspace() {
   };
 
   const handleDeleteRun = async (runId: string) => {
-    const res = await fetch(`/api/experiments/${encodeURIComponent(runId)}`, {
-      method: "DELETE",
-    });
+    const res = await fetch(
+      `/api/experiments/${encodeURIComponent(runId)}?scope=${encodeURIComponent(comparisonScope)}&branch=${encodeURIComponent(activeBranch)}`,
+      { method: "DELETE" },
+    );
     const data = await res.json();
     if (data.ok && Array.isArray(data.groups)) {
       setGroups(data.groups);
     }
+  };
+
+  const handleResolveConflict = async (
+    ctx: ConflictContextPayload,
+    resolutions: Record<string, ConflictResolutionChoice>,
+  ) => {
+    setResolvingConflict(true);
+    try {
+      const endpoint =
+        ctx.mode === "sync-main"
+          ? "/api/vcs/branch-sync-main"
+          : "/api/vcs/branch-sync-head";
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          branchName: ctx.branchName,
+          resolutions,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setConflictContext(null);
+        await loadBootstrap();
+      }
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
+
+  const handleAckPopup = async (action: "sync" | "main" | "dismiss") => {
+    const maxSeq = pendingPopupUpdates.reduce((m, i) => Math.max(m, i.seq), 0);
+    setPendingPopupUpdates([]);
+    if (maxSeq > 0) {
+      await fetch("/api/notifications/ack-popup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seq: maxSeq }),
+      });
+    }
+    if (action === "sync") {
+      setGitSheetTab("branches");
+      setGitSheetOpen(true);
+    } else if (action === "main") {
+      await handleSwitchBranch("main");
+    }
+  };
+
+  const handleMarkAllNotificationsSeen = async () => {
+    const maxSeq = notifications.reduce((m, i) => Math.max(m, i.seq), lastSeenSeq);
+    setUnreadCount(0);
+    setLastSeenSeq(maxSeq);
+    await fetch("/api/notifications/ack-seen", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seq: maxSeq }),
+    });
   };
 
   const readyProviderCount = React.useMemo(
@@ -633,9 +1460,61 @@ export function StudioWorkspace() {
     [providers, overrides],
   );
 
+  const hasStage1Result = Boolean(
+    stage1Result || stage2Inputs.stage1Result.recommended_domain.trim(),
+  );
+
+  if (booting) {
+    return (
+      <div className="mx-auto max-w-[1480px] space-y-6 px-4 py-8 sm:px-6">
+        <Skeleton className="h-14 w-full rounded-xl" />
+        <Skeleton className="h-[460px] w-full rounded-2xl" />
+        <Skeleton className="h-[220px] w-full rounded-2xl" />
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <LoginScreen
+        noticeMessage={loginNotice}
+        onLoginSuccess={(payload) => {
+          setLoginNotice(null);
+          setAuthUser(payload.user);
+          if (payload.pendingMainUpdates.length > 0) {
+            setPendingPopupUpdates(payload.pendingMainUpdates);
+          }
+          void loadBootstrap();
+        }}
+      />
+    );
+  }
+
+  const syncStatusLabel = syncStatus.inFlight
+    ? "同步中…"
+    : syncStatus.hasPending
+      ? "待保存"
+      : syncStatus.lastError
+        ? "同步异常"
+        : syncStatus.lastSavedAt
+          ? "已云端保存"
+          : null;
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <TopBar
+        username={authUser.displayName}
+        userRole={authUser.role}
+        activeBranch={activeBranch}
+        isMainBranch={isMainBranch}
+        isDirtyBranch={isDirtyBranch}
+        behindCount={behindCount}
+        aheadCount={aheadCount}
+        syncingStatusText={syncStatusLabel}
+        loggingOut={loggingOut}
+        notifications={notifications}
+        unreadCount={unreadCount}
+        lastSeenSeq={lastSeenSeq}
         skillCount={skills.length}
         readyProviderCount={readyProviderCount}
         totalProviderCount={providers.length || 6}
@@ -645,97 +1524,184 @@ export function StudioWorkspace() {
           setSkillsSheetOpen(true);
         }}
         onOpenProviders={() => setProvidersSheetOpen(true)}
+        onOpenGitSheet={() => {
+          setGitFocusCommitId(null);
+          setGitSheetTab("branches");
+          setGitSheetOpen(true);
+        }}
+        onOpenGovernanceSheet={() => setGovernanceSheetOpen(true)}
+        onMarkAllNotificationsSeen={() => void handleMarkAllNotificationsSeen()}
+        onSyncFromNotification={() => {
+          setGitSheetTab("branches");
+          setGitSheetOpen(true);
+        }}
+        onInspectCommit={(commitId) => {
+          setGitFocusCommitId(commitId);
+          setGitSheetTab("history");
+          setGitSheetOpen(true);
+        }}
+        onLogout={() => void handleLogout()}
       />
 
-      <main className="mx-auto max-w-[1480px] space-y-6 px-4 py-6 sm:px-6">
-        {initializing ? (
-          <div className="space-y-6">
-            <Skeleton className="h-[460px] w-full rounded-2xl" />
-            <Skeleton className="h-[220px] w-full rounded-2xl" />
-            <Skeleton className="h-[180px] w-full rounded-2xl" />
+      <main className="mx-auto max-w-[1480px] space-y-5 px-4 py-6 sm:px-6">
+        {isMainBranch && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300/80 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+            <div className="flex items-center gap-2">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                当前正在浏览受保护主干分支 <strong>main</strong>（Prompt 与 Skill 为只读基线，可正常跑测试验证）
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void handleCreateBranchFromMain()}
+              className="h-7 gap-1 bg-card px-2.5 text-xs"
+            >
+              <GitBranch className="h-3 w-3" />
+              基于 main 新建开发分支
+            </Button>
           </div>
-        ) : (
-          <>
-            <Stage1Panel
-              inputs={stage1Inputs}
-              onChangeInputs={setStage1Inputs}
-              providers={providers}
-              overrides={overrides}
-              remoteModels={remoteModels}
-              target={stage1Target}
-              onChangeTarget={setStage1Target}
-              temperature={stage1Temp}
-              onChangeTemperature={setStage1Temp}
-              running={stage1Running}
-              elapsedMs={stage1Elapsed}
-              runResult={stage1Result}
-              errorState={stage1Error}
-              onRun={() => void handleRunStage1()}
-              onOpenProviders={() => setProvidersSheetOpen(true)}
-            />
-
-            <Stage2Panel
-              hasStage1Result={hasStage1Result}
-              inputs={stage2Inputs}
-              onChangeInputs={(next) => {
-                setJustSavedGroup(false);
-                setStage2Inputs(next);
-              }}
-              locked={stage2Locked}
-              onToggleLock={setStage2Locked}
-              syncFence={syncFence}
-              onToggleSyncFence={setSyncFence}
-              syncSnapshot={syncSnapshot}
-              onToggleSyncSnapshot={setSyncSnapshot}
-              skillMatchStatus={skillMatchStatus}
-              skills={skills}
-              onQuickUploadSkill={(f) => void handleQuickUploadSkill(f)}
-              onSelectFallbackSkill={(name) => void handleSelectFallbackSkill(name)}
-              onAllowBareRun={handleAllowBareRun}
-              onOpenSkillDoc={(name) => {
-                setSkillFocusName(name ?? null);
-                setSkillsSheetOpen(true);
-              }}
-              providers={providers}
-              overrides={overrides}
-              remoteModels={remoteModels}
-              parallelMode={stage2ParallelMode}
-              onChangeParallelMode={setStage2ParallelMode}
-              singleTarget={stage2SingleTarget}
-              onChangeSingleTarget={setStage2SingleTarget}
-              multiTargets={stage2MultiTargets}
-              onChangeMultiTargets={setStage2MultiTargets}
-              temperature={stage2Temp}
-              onChangeTemperature={setStage2Temp}
-              running={stage2Running}
-              elapsedMs={stage2Elapsed}
-              runs={stage2Runs}
-              lastRenderedPrompt={stage2LastPrompt}
-              savingComparison={savingComparison}
-              justSavedGroup={justSavedGroup}
-              onRun={() => void handleRunStage2()}
-              onRetrySingle={(target) => void handleRetrySingleStage2(target)}
-              onSaveComparison={() => void handleSaveComparison()}
-              onOpenProviders={() => setProvidersSheetOpen(true)}
-            />
-
-            <ComparisonPanel
-              groups={groups}
-              selectedGroupHash={selectedGroupHash}
-              onSelectGroup={setSelectedGroupHash}
-              onRenameGroup={handleRenameGroup}
-              onDeleteRun={handleDeleteRun}
-            />
-          </>
         )}
+
+        {liveMainBanner && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/5 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2">
+              <GitMerge className="h-3.5 w-3.5 text-primary" />
+              <span>
+                <strong>{liveMainBanner.actorUsername}</strong> 刚刚将{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono">
+                  {liveMainBanner.sourceBranch}
+                </code>{" "}
+                合入 main（{liveMainBanner.summary.text}）
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setLiveMainBanner(null);
+                  setGitSheetTab("branches");
+                  setGitSheetOpen(true);
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                查看差异并同步
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setLiveMainBanner(null)}
+                className="h-7 w-7 p-0"
+                aria-label="关闭提醒"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <Stage1Panel
+          inputs={stage1Inputs}
+          onChangeInputs={setStage1Inputs}
+          readOnly={isMainBranch}
+          providers={providers}
+          overrides={overrides}
+          remoteModels={remoteModels}
+          target={stage1Target}
+          onChangeTarget={setStage1Target}
+          temperature={stage1Temp}
+          onChangeTemperature={setStage1Temp}
+          running={stage1Running}
+          elapsedMs={stage1Elapsed}
+          runResult={stage1Result}
+          errorState={stage1Error}
+          onRun={() => void handleRunStage1()}
+          onOpenProviders={() => setProvidersSheetOpen(true)}
+        />
+
+        <Stage2Panel
+          hasStage1Result={hasStage1Result}
+          inputs={stage2Inputs}
+          onChangeInputs={(next) => {
+            setJustSavedGroup(false);
+            setStage2Inputs(next);
+          }}
+          readOnlyAssets={isMainBranch}
+          locked={stage2Locked}
+          onToggleLock={(nextLocked) => {
+            setStage2Locked(nextLocked);
+            setStage2LockedInputs(nextLocked ? stage2Inputs : null);
+          }}
+          syncFence={syncFence}
+          onToggleSyncFence={setSyncFence}
+          syncSnapshot={syncSnapshot}
+          onToggleSyncSnapshot={setSyncSnapshot}
+          skillMatchStatus={skillMatchStatus}
+          skills={skills}
+          onQuickUploadSkill={(f) => void handleQuickUploadSkill(f)}
+          onSelectFallbackSkill={(name) => void handleSelectFallbackSkill(name)}
+          onAllowBareRun={handleAllowBareRun}
+          onOpenSkillDoc={(name) => {
+            setSkillFocusName(name ?? null);
+            setSkillsSheetOpen(true);
+          }}
+          providers={providers}
+          overrides={overrides}
+          remoteModels={remoteModels}
+          parallelMode={stage2ParallelMode}
+          onChangeParallelMode={setStage2ParallelMode}
+          singleTarget={stage2SingleTarget}
+          onChangeSingleTarget={setStage2SingleTarget}
+          multiTargets={stage2MultiTargets}
+          onChangeMultiTargets={setStage2MultiTargets}
+          temperature={stage2Temp}
+          onChangeTemperature={setStage2Temp}
+          running={stage2Running}
+          elapsedMs={stage2Elapsed}
+          runs={stage2Runs}
+          lastRenderedPrompt={stage2LastPrompt}
+          savingComparison={savingComparison}
+          justSavedGroup={justSavedGroup}
+          onRun={() => void handleRunStage2()}
+          onRetrySingle={(target) => void handleRetrySingleStage2(target)}
+          onSaveComparison={() => void handleSaveComparison()}
+          onOpenProviders={() => setProvidersSheetOpen(true)}
+        />
+
+        <ComparisonPanel
+          groups={groups}
+          selectedGroupId={selectedGroupId}
+          scope={comparisonScope}
+          viewMode={comparisonViewMode}
+          currentUserId={authUser.id}
+          currentRole={authUser.role}
+          onChangeScope={(nextScope) => {
+            setComparisonScope(nextScope);
+            void refreshGroups(nextScope, activeBranch);
+          }}
+          onChangeViewMode={setComparisonViewMode}
+          onSelectGroup={setSelectedGroupId}
+          onRenameGroup={handleRenameGroup}
+          onDeleteRun={handleDeleteRun}
+        />
       </main>
 
       <SkillLibrarySheet
         open={skillsSheetOpen}
         onOpenChange={setSkillsSheetOpen}
         skills={skills}
-        onSkillsChanged={handleSkillsChanged}
+        onSkillsChanged={(next) => void handleSkillsChanged(next)}
         initialSelectName={skillFocusName}
+        readOnlyMain={isMainBranch}
+        onRequestNewBranch={() => {
+          setSkillsSheetOpen(false);
+          setGitSheetTab("branches");
+          setGitSheetOpen(true);
+        }}
       />
 
       <ProviderConfigSheet
@@ -744,9 +1710,71 @@ export function StudioWorkspace() {
         providers={providers}
         overrides={overrides}
         remoteModels={remoteModels}
-        onSaveOverrides={handleSaveOverrides}
+        hasLegacyLocalOverrides={hasLegacyLocalOverrides(
+          legacyLocalOverrides,
+          providers,
+        )}
+        onImportLegacyOverrides={handleImportLegacyOverrides}
+        onSaveProviderConfigs={handleSaveProviderConfigs}
         onFetchModels={(pid, snap) => void fetchModelsForProvider(pid, snap)}
         onFetchAllReadyModels={() => fetchAllReadyModels(providers)}
+      />
+
+      <GitCollabSheet
+        open={gitSheetOpen}
+        onOpenChange={setGitSheetOpen}
+        initialTab={gitSheetTab}
+        focusCommitId={gitFocusCommitId}
+        currentUserId={authUser.id}
+        currentRole={authUser.role}
+        activeBranch={activeBranch}
+        headCommitId={headCommitId}
+        isDirty={isDirtyBranch}
+        diffFromHead={diffFromHead}
+        branches={branches}
+        mergeRequests={mergeRequests}
+        comparisonGroups={groups}
+        onSwitchBranch={handleSwitchBranch}
+        onRefreshWorkspace={async () => {
+          await loadBootstrap();
+        }}
+        onOpenConflictResolver={(ctx) => {
+          setConflictContext(ctx);
+        }}
+      />
+
+      <GovernanceSheet
+        open={governanceSheetOpen}
+        onOpenChange={setGovernanceSheetOpen}
+        currentUserId={authUser.id}
+        currentRole={authUser.role}
+        onAfterRoleChange={async () => {
+          await loadBootstrap();
+        }}
+      />
+
+      <ConflictResolverDialog
+        open={Boolean(conflictContext)}
+        context={conflictContext}
+        submitting={resolvingConflict}
+        onCancel={() => setConflictContext(null)}
+        onResolveSubmit={handleResolveConflict}
+      />
+
+      <SessionEvictedDialog
+        open={evictionState.open}
+        username={evictionState.username}
+        evictedByDevice={evictionState.evictedByDevice}
+        onLogout={handleEvictedLogout}
+        onRelogin={handleEvictedRelogin}
+      />
+
+      <MainUpdatePopupDialog
+        open={pendingPopupUpdates.length > 0 && !evictionState.open}
+        updates={pendingPopupUpdates}
+        onSyncNow={() => void handleAckPopup("sync")}
+        onViewMain={() => void handleAckPopup("main")}
+        onDismiss={() => void handleAckPopup("dismiss")}
       />
     </div>
   );

@@ -40,6 +40,8 @@ interface SkillLibrarySheetProps {
   skills: SkillMeta[];
   onSkillsChanged: (nextSkills: SkillMeta[]) => void;
   initialSelectName?: string | null;
+  readOnlyMain?: boolean;
+  onRequestNewBranch?: () => void;
 }
 
 export function SkillLibrarySheet({
@@ -48,6 +50,8 @@ export function SkillLibrarySheet({
   skills,
   onSkillsChanged,
   initialSelectName,
+  readOnlyMain = false,
+  onRequestNewBranch,
 }: SkillLibrarySheetProps) {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [selectedName, setSelectedName] = React.useState<string | null>(null);
@@ -244,7 +248,25 @@ export function SkillLibrarySheet({
         </SheetHeader>
 
         <div className="flex flex-1 flex-col overflow-hidden">
+          {readOnlyMain && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-50/70 px-6 py-2.5 text-xs text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+              <span>当前正在浏览受保护主干分支 main（Skill 文档只读）。</span>
+              {onRequestNewBranch && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={onRequestNewBranch}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  去新建开发分支
+                </Button>
+              )}
+            </div>
+          )}
+
           {/* 批量上传与新建栏 */}
+          {!readOnlyMain && (
           <div className="space-y-3 border-b border-border px-6 py-4">
             <div
               onDragOver={(e) => {
@@ -351,6 +373,7 @@ export function SkillLibrarySheet({
               </div>
             )}
           </div>
+          )}
 
           {/* 左侧目录 + 右侧 Markdown 编辑器 */}
           {skills.length === 0 ? (
@@ -415,6 +438,8 @@ export function SkillLibrarySheet({
                           <Download className="h-3.5 w-3.5" />
                           下载
                         </Button>
+                        {!readOnlyMain && (
+                        <>
                         <AlertDialog>
                           <AlertDialogTrigger asChild>
                             <Button
@@ -431,7 +456,7 @@ export function SkillLibrarySheet({
                             <AlertDialogHeader>
                               <AlertDialogTitle>删除 {activeDoc.fileName}？</AlertDialogTitle>
                               <AlertDialogDescription>
-                                删除后将从本地 data/skills 目录永久移除，Stage 2 将无法再自动匹配该决策域文档。
+                                删除后将从当前分支移除该 Skill 文档，Stage 2 将无法再自动匹配该决策域文档。
                               </AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
@@ -455,14 +480,17 @@ export function SkillLibrarySheet({
                           <Save className="h-3.5 w-3.5" />
                           {saving ? "保存中…" : "保存"}
                         </Button>
+                        </>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex-1 overflow-auto">
                       <CodeEditor
                         value={draftContent}
-                        onChange={setDraftContent}
+                        onChange={(val) => !readOnlyMain && setDraftContent(val)}
                         language="markdown"
+                        readOnly={readOnlyMain}
                         minHeight="360px"
                         maxHeight="520px"
                         ariaLabel={`编辑 ${activeDoc.fileName}`}

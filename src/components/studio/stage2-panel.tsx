@@ -73,6 +73,7 @@ interface Stage2PanelProps {
   hasStage1Result: boolean;
   inputs: Stage2Inputs;
   onChangeInputs: (next: Stage2Inputs) => void;
+  readOnlyAssets?: boolean;
   locked: boolean;
   onToggleLock: (locked: boolean) => void;
   syncFence: boolean;
@@ -112,6 +113,7 @@ export function Stage2Panel({
   hasStage1Result,
   inputs,
   onChangeInputs,
+  readOnlyAssets = false,
   locked,
   onToggleLock,
   syncFence,
@@ -513,15 +515,15 @@ export function Stage2Panel({
                     systemPrompt={inputs.systemPrompt}
                     userPrompt={inputs.userPrompt}
                     onChangeSystem={(val) =>
-                      !locked && onChangeInputs({ ...inputs, systemPrompt: val })
+                      !locked && !readOnlyAssets && onChangeInputs({ ...inputs, systemPrompt: val })
                     }
                     onChangeUser={(val) =>
-                      !locked && onChangeInputs({ ...inputs, userPrompt: val })
+                      !locked && !readOnlyAssets && onChangeInputs({ ...inputs, userPrompt: val })
                     }
                     variables={STAGE2_VARIABLES}
                     usedVariables={usageInfo.usedVariables}
                     appendedVariables={usageInfo.appendedVariables}
-                    readOnly={locked}
+                    readOnly={locked || readOnlyAssets}
                     accent="stage2"
                   />
                 </div>
@@ -729,10 +731,10 @@ export function Stage2Panel({
                     <CodeEditor
                       value={inputs.outputSchema}
                       onChange={(val) =>
-                        !locked && onChangeInputs({ ...inputs, outputSchema: val })
+                        !locked && !readOnlyAssets && onChangeInputs({ ...inputs, outputSchema: val })
                       }
                       language="markdown"
-                      readOnly={locked}
+                      readOnly={locked || readOnlyAssets}
                       minHeight="150px"
                       maxHeight="240px"
                       ariaLabel="Stage 2 输出结构规范"
