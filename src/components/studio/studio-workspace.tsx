@@ -281,6 +281,9 @@ export function StudioWorkspace() {
     skillMatchSeqRef.current += 1;
     stage1RunSeqRef.current += 1;
     stage2RunSeqRef.current += 1;
+    setBooting(false);
+    setStage1Running(false);
+    setStage2Running(false);
     setActiveBranch("main");
     setIsMainBranch(true);
     setHeadCommitId("");
@@ -559,6 +562,8 @@ export function StudioWorkspace() {
       stage1RunSeqRef.current += 1;
       stage2RunSeqRef.current += 1;
       skillMatchSeqRef.current += 1;
+      setStage1Running(false);
+      setStage2Running(false);
 
       if (data.user) {
         setAuthUser(data.user);
@@ -713,6 +718,8 @@ export function StudioWorkspace() {
         applyBootstrapData(data);
         return true;
       }
+      return false;
+    } catch {
       return false;
     } finally {
       if (seq === bootstrapSeqRef.current) {
