@@ -33,6 +33,7 @@ import { formatBranchBadgeSummary } from "@/lib/collab-ui-helpers";
 import type { UserRole } from "@/modules/identity-session/domain/models";
 
 interface TopBarProps {
+  currentUserId?: string;
   username: string;
   userRole: UserRole;
   activeBranch: string;
@@ -60,6 +61,7 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  currentUserId,
   username,
   userRole,
   activeBranch,
@@ -139,6 +141,7 @@ export function TopBar({
             notifications={notifications}
             unreadCount={unreadCount}
             lastSeenSeq={lastSeenSeq}
+            currentUserId={currentUserId}
             onMarkAllSeen={onMarkAllNotificationsSeen}
             onSyncFromNotification={onSyncFromNotification}
             onInspectCommit={onInspectCommit}

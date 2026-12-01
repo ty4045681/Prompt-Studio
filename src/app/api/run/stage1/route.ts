@@ -37,7 +37,11 @@ export async function POST(request: Request) {
     } = parsedReq.data;
 
     const renderedPrompt = renderStage1Prompt(inputs);
-    const effectiveCreds = resolveEffectiveUserCredentials(ctx.userId, userCredentials);
+    const effectiveCreds = resolveEffectiveUserCredentials(
+      ctx.userId,
+      userCredentials,
+      [target.providerId],
+    );
 
     const credentials = resolveProviderCredentials({
       providerId: target.providerId,

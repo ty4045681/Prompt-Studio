@@ -72,6 +72,10 @@ export class IdentityService {
         : DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS;
   }
 
+  getIdleTimeoutSeconds(): number {
+    return this.idleTimeoutSeconds;
+  }
+
   private computeExpiresAt(now: Date): string {
     return new Date(now.getTime() + this.idleTimeoutSeconds * 1000).toISOString();
   }
@@ -276,12 +280,12 @@ export class IdentityService {
     if (session.status === "expired" || session.expiresAt <= nowIso) {
       if (session.status === "active") {
         this.uow.runInWriteTransaction(() => {
-          this.store.updateSessionStatus(session.id, "expired");
           this.store.clearUserActiveSessionIfMatches({
             userId: user.id,
             sessionId: session.id,
             updatedAt: nowIso,
           });
+          this.store.updateSessionStatus(session.id, "expired");
         });
       }
       throw new AppError("SESSION_EXPIRED", "超过 1 小时无操作，已自动登出", 401);
@@ -320,14 +324,14 @@ export class IdentityService {
     this.uow.runInWriteTransaction(() => {
       const session = this.store.findSessionByTokenHash(tokenHash);
       if (!session) return;
-      if (session.status === "active") {
-        this.store.updateSessionStatus(session.id, "logged_out");
-      }
       this.store.clearUserActiveSessionIfMatches({
         userId: session.userId,
         sessionId: session.id,
         updatedAt: nowIso,
       });
+      if (session.status === "active") {
+        this.store.updateSessionStatus(session.id, "logged_out");
+      }
     });
   }
 
@@ -338,12 +342,12 @@ export class IdentityService {
     const count = this.uow.runInWriteTransaction(() => {
       const expired = this.store.findExpiredActiveSessions(nowIso);
       for (const s of expired) {
-        this.store.updateSessionStatus(s.id, "expired");
         this.store.clearUserActiveSessionIfMatches({
           userId: s.userId,
           sessionId: s.id,
           updatedAt: nowIso,
         });
+        this.store.updateSessionStatus(s.id, "expired");
         const payload = { userId: s.userId, targetSessionId: s.id };
         this.store.insertDomainEvent({
           eventType: "SessionExpiredEvent",

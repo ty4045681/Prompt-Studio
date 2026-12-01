@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { computeStage2InputHash } from "@/lib/prompt-engine";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 import { SaveExperimentRequestSchema } from "@/types/studio";
 
@@ -26,8 +26,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = await parseJsonBody(request);
+    const ctx = requireRequestContext(request, { touchActivity: true });
 
     const parsed = SaveExperimentRequestSchema.safeParse(body);
     if (!parsed.success) {
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
     const container = getAppContainer();
     const activeBranch =
       parsed.data.branchName ??
-      container.workspace.getBootstrapPayload(ctx.userId).workspaceState.activeBranch;
+      container.workspace.getActiveBranch(ctx.userId);
 
     const inputHash = computeStage2InputHash(parsed.data.stage2Inputs);
     const group = await container.experiments.saveRuns(ctx, {

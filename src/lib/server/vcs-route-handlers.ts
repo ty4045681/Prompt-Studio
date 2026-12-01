@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import type {
   BranchRuntimeState,
   ConflictResolutionChoice,
@@ -11,12 +11,14 @@ import { getAppContainer } from "@/shared/app-container";
 
 export async function handleDraftPut(request: Request, explicitBranchName?: string) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = (await parseJsonBody(request)) as {
       branchName?: string;
+      baseCommitId?: string;
       snapshot?: WorkspaceAssetSnapshot | null;
       runtimeState?: BranchRuntimeState | null;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
     if (!branchName) {
       return apiError(400, "VALIDATION_ERROR", "请指定目标分支名称");
@@ -24,7 +26,9 @@ export async function handleDraftPut(request: Request, explicitBranchName?: stri
     const container = getAppContainer();
     const view = container.vcs.saveBranchDraft({
       userId: ctx.userId,
+      sessionId: ctx.sessionId,
       branchName,
+      baseCommitId: body.baseCommitId,
       snapshot: body.snapshot,
       runtimeState: body.runtimeState,
     });
@@ -40,7 +44,7 @@ export async function handleDraftPut(request: Request, explicitBranchName?: stri
 
 export async function handleDraftDelete(request: Request, explicitBranchName?: string) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const url = new URL(request.url);
     let body: {
       branchName?: string;
@@ -52,6 +56,7 @@ export async function handleDraftDelete(request: Request, explicitBranchName?: s
     } catch {
       // query-only DELETE allowed
     }
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const branchName = (
       explicitBranchName ??
       url.searchParams.get("branchName") ??
@@ -81,12 +86,13 @@ export async function handleDraftDelete(request: Request, explicitBranchName?: s
 
 export async function handleBranchCommit(request: Request, explicitBranchName?: string) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = (await parseJsonBody(request)) as {
       branchName?: string;
       message?: string;
       expectedHeadCommitId?: string;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
     if (!branchName) {
       return apiError(400, "VALIDATION_ERROR", "请指定要提交的分支名称");
@@ -113,11 +119,12 @@ export async function handleBranchCommit(request: Request, explicitBranchName?: 
 
 export async function handleSyncHead(request: Request, explicitBranchName?: string) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = (await parseJsonBody(request)) as {
       branchName?: string;
       resolutions?: Record<string, ConflictResolutionChoice>;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
     if (!branchName) {
       return apiError(400, "VALIDATION_ERROR", "请指定要同步的分支名称");
@@ -159,13 +166,14 @@ export async function handleSyncHead(request: Request, explicitBranchName?: stri
 
 export async function handleSyncMain(request: Request, explicitBranchName?: string) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = (await parseJsonBody(request)) as {
       branchName?: string;
       autoCommitMessage?: string;
       discardDraft?: boolean;
       resolutions?: Record<string, ConflictResolutionChoice>;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
     if (!branchName) {
       return apiError(400, "VALIDATION_ERROR", "请指定目标开发分支");
@@ -215,10 +223,7 @@ export async function handleDirectMergeToMain(
   explicitBranchName?: string,
 ) {
   try {
-    const ctx = requireRequestContext(request, {
-      touchActivity: true,
-      requireRole: "main_maintainer",
-    });
+    assertHasSessionCookie(request);
     const body = (await parseJsonBody(request)) as {
       branchName?: string;
       title?: string;
@@ -228,6 +233,10 @@ export async function handleDirectMergeToMain(
       autoCommitMessage?: string;
       discardDraft?: boolean;
     };
+    const ctx = requireRequestContext(request, {
+      touchActivity: true,
+      requireRole: "main_maintainer",
+    });
     const branchName = (explicitBranchName ?? body.branchName ?? "").trim();
     if (!branchName) {
       return apiError(400, "VALIDATION_ERROR", "请指定要合入 main 的来源分支");

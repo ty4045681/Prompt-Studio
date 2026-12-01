@@ -38,20 +38,30 @@ interface SkillLibrarySheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   skills: SkillMeta[];
+  activeBranch?: string;
+  branchVersionKey?: string;
   onSkillsChanged: (nextSkills: SkillMeta[]) => void;
   initialSelectName?: string | null;
   readOnlyMain?: boolean;
   onRequestNewBranch?: () => void;
+  onAuthInvalidated?: (
+    code: "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED",
+    message: string,
+    detail?: Record<string, unknown>,
+  ) => void;
 }
 
 export function SkillLibrarySheet({
   open,
   onOpenChange,
   skills,
+  activeBranch = "main",
+  branchVersionKey = "",
   onSkillsChanged,
   initialSelectName,
   readOnlyMain = false,
   onRequestNewBranch,
+  onAuthInvalidated,
 }: SkillLibrarySheetProps) {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [selectedName, setSelectedName] = React.useState<string | null>(null);
@@ -68,25 +78,34 @@ export function SkillLibrarySheet({
     text: string;
   } | null>(null);
 
-  const loadDoc = React.useCallback(async (fileName: string) => {
-    setSelectedName(fileName);
-    setLoadingDoc(true);
-    setStatusMsg(null);
-    try {
-      const res = await fetch(`/api/skills/${encodeURIComponent(fileName)}`);
-      const data = await res.json();
-      if (data.ok && data.skill) {
-        setActiveDoc(data.skill);
-        setDraftContent(data.skill.content);
-      } else {
-        setStatusMsg({ type: "error", text: data.message ?? "读取文档失败" });
+  const loadDoc = React.useCallback(
+    async (fileName: string) => {
+      setSelectedName(fileName);
+      setLoadingDoc(true);
+      setStatusMsg(null);
+      try {
+        const res = await fetch(
+          `/api/skills/${encodeURIComponent(fileName)}?branch=${encodeURIComponent(activeBranch)}`,
+        );
+        const data = await res.json();
+        if (res.status === 401) {
+          onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+          return;
+        }
+        if (data.ok && data.skill) {
+          setActiveDoc(data.skill);
+          setDraftContent(data.skill.content);
+        } else {
+          setStatusMsg({ type: "error", text: data.message ?? "读取文档失败" });
+        }
+      } catch {
+        setStatusMsg({ type: "error", text: "读取文档失败" });
+      } finally {
+        setLoadingDoc(false);
       }
-    } catch {
-      setStatusMsg({ type: "error", text: "读取文档失败" });
-    } finally {
-      setLoadingDoc(false);
-    }
-  }, []);
+    },
+    [activeBranch, onAuthInvalidated],
+  );
 
   React.useEffect(() => {
     if (!open) return;
@@ -99,16 +118,26 @@ export function SkillLibrarySheet({
         return;
       }
     }
-    if (!selectedName && skills.length > 0) {
+    const stillExists = selectedName
+      ? skills.find((s) => s.fileName === selectedName)
+      : null;
+    if (stillExists) {
+      void loadDoc(stillExists.fileName);
+    } else if (skills.length > 0) {
       void loadDoc(skills[0].fileName);
+    } else {
+      setSelectedName(null);
+      setActiveDoc(null);
+      setDraftContent("");
     }
-  }, [open, initialSelectName, skills, selectedName, loadDoc]);
+  }, [open, branchVersionKey, initialSelectName, skills, loadDoc]);
 
   const uploadFiles = async (files: File[], overwrite = false) => {
     if (files.length === 0) return;
     setStatusMsg(null);
     const formData = new FormData();
     formData.set("overwrite", String(overwrite));
+    formData.set("branchName", activeBranch);
     for (const file of files) {
       formData.append("files", file);
     }
@@ -116,6 +145,10 @@ export function SkillLibrarySheet({
     try {
       const res = await fetch("/api/skills", { method: "POST", body: formData });
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "上传失败" });
         return;
@@ -158,9 +191,14 @@ export function SkillLibrarySheet({
           name: trimmed,
           content: `# ${trimmed.replace(/\.md$/i, "")} Skill 规范\n\n## 1. 适用边界\n\n## 2. 可选工具\n\n## 3. 卡片与播报规范\n`,
           overwrite: false,
+          branchName: activeBranch,
         }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "创建失败" });
         return;
@@ -182,14 +220,18 @@ export function SkillLibrarySheet({
     setStatusMsg(null);
     try {
       const res = await fetch(
-        `/api/skills/${encodeURIComponent(activeDoc.fileName)}`,
+        `/api/skills/${encodeURIComponent(activeDoc.fileName)}?branch=${encodeURIComponent(activeBranch)}`,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: draftContent }),
+          body: JSON.stringify({ content: draftContent, branchName: activeBranch }),
         },
       );
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "保存失败" });
         return;
@@ -205,10 +247,14 @@ export function SkillLibrarySheet({
   const handleDeleteDoc = async () => {
     if (!activeDoc) return;
     const res = await fetch(
-      `/api/skills/${encodeURIComponent(activeDoc.fileName)}`,
+      `/api/skills/${encodeURIComponent(activeDoc.fileName)}?branch=${encodeURIComponent(activeBranch)}`,
       { method: "DELETE" },
     );
     const data = await res.json();
+    if (res.status === 401) {
+      onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+      return;
+    }
     if (data.ok) {
       const nextSkills = data.skills as SkillMeta[];
       onSkillsChanged(nextSkills);

@@ -2,7 +2,11 @@ import { SESSION_COOKIE_NAME } from "@/lib/constants";
 import type { UserRole } from "@/modules/identity-session/domain/models";
 import { getAppContainer } from "@/shared/app-container";
 import { AppError } from "@/shared/errors";
-import type { AuthenticatedRequestContext, RequestContext } from "@/types/studio";
+import type {
+  AuthenticatedRequestContext,
+  ProviderId,
+  RequestContext,
+} from "@/types/studio";
 
 export function extractSessionToken(request?: Request): string | null {
   if (!request) return null;
@@ -14,10 +18,22 @@ export function extractSessionToken(request?: Request): string | null {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     if (key === SESSION_COOKIE_NAME) {
-      return decodeURIComponent(part.slice(idx + 1).trim());
+      const raw = part.slice(idx + 1).trim();
+      if (!raw) return null;
+      try {
+        return decodeURIComponent(raw);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
+}
+
+export function assertHasSessionCookie(request: Request): void {
+  if (!extractSessionToken(request)) {
+    throw new AppError("AUTH_REQUIRED", "请先登录后再继续操作", 401);
+  }
 }
 
 export function buildSessionCookieHeader(
@@ -59,6 +75,7 @@ export function requireRequestContext(
     userId: auth.user.id,
     username: auth.user.displayName,
     sessionId: auth.session.id,
+    sessionExpiresAt: auth.session.expiresAt,
     role: auth.user.role,
     roles: [auth.user.role],
   };
@@ -67,9 +84,10 @@ export function requireRequestContext(
 export function resolveEffectiveUserCredentials(
   userId: string,
   clientOverrides?: Record<string, { apiKey?: string; baseUrl?: string } | undefined>,
+  providerIds?: ProviderId[],
 ): Record<string, { apiKey?: string; baseUrl?: string }> {
   const container = getAppContainer();
-  const stored = container.workspace.resolveServerUserCredentials(userId);
+  const stored = container.workspace.resolveServerUserCredentials(userId, providerIds);
   if (!clientOverrides) return stored;
 
   const merged: Record<string, { apiKey?: string; baseUrl?: string }> = { ...stored };

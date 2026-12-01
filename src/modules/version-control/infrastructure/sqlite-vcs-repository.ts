@@ -127,6 +127,20 @@ export class SqliteVcsRepository {
     return row?.role ?? null;
   }
 
+  getUserActiveSessionId(userId: string): string | null {
+    const row = this.db
+      .prepare("SELECT active_session_id FROM users WHERE id = ?")
+      .get(userId) as { active_session_id: string | null } | undefined;
+    return row?.active_session_id ?? null;
+  }
+
+  hasBranch(name: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM vcs_branches WHERE name = ?")
+      .get(name);
+    return Boolean(row);
+  }
+
   getUserDisplayName(userId: string): string | null {
     const row = this.db
       .prepare("SELECT display_name FROM users WHERE id = ?")

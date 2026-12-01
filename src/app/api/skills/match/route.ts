@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     const container = getAppContainer();
     const branchName =
       url.searchParams.get("branch")?.trim() ||
-      container.workspace.getBootstrapPayload(ctx.userId).workspaceState.activeBranch;
+      container.workspace.getActiveBranch(ctx.userId);
     const match = container.vcs.matchSkillForBranch(ctx.userId, branchName, domain);
 
     return NextResponse.json({

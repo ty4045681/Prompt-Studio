@@ -13,6 +13,7 @@ interface NotificationPopoverProps {
   notifications: MainUpdateItem[];
   unreadCount: number;
   lastSeenSeq: number;
+  currentUserId?: string;
   onMarkAllSeen: () => void;
   onSyncFromNotification: () => void;
   onInspectCommit: (commitId: string) => void;
@@ -22,6 +23,7 @@ export function NotificationPopover({
   notifications,
   unreadCount,
   lastSeenSeq,
+  currentUserId,
   onMarkAllSeen,
   onSyncFromNotification,
   onInspectCommit,
@@ -81,7 +83,9 @@ export function NotificationPopover({
           <ScrollArea className="max-h-80">
             <div className="divide-y divide-border">
               {notifications.map((item) => {
-                const isUnread = item.seq > lastSeenSeq;
+                const isUnread =
+                  item.seq > lastSeenSeq &&
+                  (!currentUserId || item.actorUserId !== currentUserId);
                 return (
                   <div
                     key={item.seq}

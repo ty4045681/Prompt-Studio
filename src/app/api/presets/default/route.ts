@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   try {
     const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
-    const branchName = container.workspace.getBootstrapPayload(ctx.userId).workspaceState.activeBranch;
+    const branchName = container.workspace.getActiveBranch(ctx.userId);
     const skills = container.vcs.listSkillsForBranch(ctx.userId, branchName);
 
     return NextResponse.json({

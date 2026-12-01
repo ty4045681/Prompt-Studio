@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, handleRouteError } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
@@ -13,7 +13,7 @@ const UpdateSkillSchema = z.object({
 
 function resolveTargetBranch(userId: string, explicit?: string | null): string {
   if (explicit && explicit.trim()) return explicit.trim();
-  return getAppContainer().workspace.getBootstrapPayload(userId).workspaceState.activeBranch;
+  return getAppContainer().workspace.getActiveBranch(userId);
 }
 
 export async function GET(
@@ -42,12 +42,13 @@ export async function PUT(
   context: { params: Promise<{ name: string }> },
 ) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const { name } = await context.params;
     const decoded = decodeURIComponent(name);
     const url = new URL(request.url);
 
-    const body = await request.json();
+    const body = await parseJsonBody(request);
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const parsed = UpdateSkillSchema.safeParse(body);
     if (!parsed.success) {
       return apiError(400, "VALIDATION_ERROR", "缺少有效的文档内容");
@@ -77,8 +78,9 @@ export async function DELETE(
   context: { params: Promise<{ name: string }> },
 ) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const { name } = await context.params;
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const decoded = decodeURIComponent(name);
     const url = new URL(request.url);
     const branchName = resolveTargetBranch(ctx.userId, url.searchParams.get("branch"));

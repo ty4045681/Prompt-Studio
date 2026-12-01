@@ -97,6 +97,15 @@ export class SseHub {
 
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
+        if (params.signal?.aborted) {
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+          return;
+        }
+
         const heartbeatTimer = setInterval(() => {
           if (!activeConn || activeConn.closed) return;
           try {

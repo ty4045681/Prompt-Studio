@@ -22,6 +22,11 @@ export async function GET(request: Request) {
         sessionEpoch: user.sessionEpoch,
       },
       sessionId: ctx.sessionId,
+      session: {
+        id: ctx.sessionId,
+        expiresAt: ctx.sessionExpiresAt,
+      },
+      idleTimeoutSeconds: container.identity.getIdleTimeoutSeconds(),
       pendingMainUpdates,
       unreadCount: notificationSummary.unreadCount,
     });

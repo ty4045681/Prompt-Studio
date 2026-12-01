@@ -26,6 +26,7 @@ export interface AuthenticatedRequestContext extends RequestContext {
   userId: string;
   username: string;
   sessionId: string;
+  sessionExpiresAt?: string;
   role: "branch_editor" | "main_maintainer";
 }
 

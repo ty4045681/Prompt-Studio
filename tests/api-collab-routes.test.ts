@@ -289,10 +289,23 @@ describe("collaboration API routes", () => {
     );
     expect(ackLiveRes.status).toBe(200);
 
-    // Session endpoint now reports 0 pending offline popups for Bob
-    const bobSession = await (
-      await getSession(makeReq("http://localhost/api/auth/session", { cookie: bobCookie }))
-    ).json();
+    // Session endpoint reports 0 pending offline popups + expiresAt + idleTimeoutSeconds (C3)
+    const bobSessionRes = await getSession(
+      makeReq("http://localhost/api/auth/session", { cookie: bobCookie }),
+    );
+    const bobSession = await bobSessionRes.json();
     expect(bobSession.pendingMainUpdates).toHaveLength(0);
+    expect(typeof bobSession.session?.expiresAt).toBe("string");
+    expect(typeof bobSession.idleTimeoutSeconds).toBe("number");
+
+    // Malformed percent-encoded cookie returns 401 AUTH_REQUIRED instead of 500 (M2)
+    const badCookieRes = await getSession(
+      makeReq("http://localhost/api/auth/session", {
+        cookie: `${SESSION_COOKIE_NAME}=%E0%A4%A`,
+      }),
+    );
+    expect(badCookieRes.status).toBe(401);
+    const badCookieJson = await badCookieRes.json();
+    expect(badCookieJson.errorCode).toBe("AUTH_REQUIRED");
   });
 });

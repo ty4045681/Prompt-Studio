@@ -400,4 +400,92 @@ describe("workspace-sync and app-container", () => {
       container.close();
     }
   });
+
+  it("isolates corrupted provider secrets (I1), truncates >4MB runtime before size check (I5), checks sessionId in switchBranch/providers (I2), and provides fast getActiveBranch (M1)", () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const login1 = container.identity.login({
+        username: "Alice",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+      expect(container.workspace.getActiveBranch(login1.user.id)).toBe("work/alice");
+
+      // I1: Save healthy openai key & corrupt deepseek ciphertext directly in DB
+      container.workspace.saveUserProviderConfig(
+        login1.user.id,
+        {
+          openai: { apiKey: "sk-healthy-openai", customModels: ["gpt-4.1"] },
+          deepseek: { apiKey: "sk-corrupt-me", customModels: ["deepseek-chat"] },
+        },
+        login1.session.id,
+      );
+      container.db
+        .prepare("UPDATE user_provider_secrets SET api_key_ciphertext = 'v1:corrupted:data:bad' WHERE user_id = ? AND provider_id = 'deepseek'")
+        .run(login1.user.id);
+
+      const filteredCreds = container.workspace.resolveServerUserCredentials(
+        login1.user.id,
+        ["openai"],
+      );
+      expect(filteredCreds.openai?.apiKey).toBe("sk-healthy-openai");
+
+      // I5: >4MB rawResponse + error rawContent truncates BEFORE MAX_WORKSPACE_STATE_BYTES check
+      const boot = container.workspace.getBootstrapPayload(login1.user.id);
+      const hugeRaw = "Z".repeat(4_500_000);
+      const savedHuge = container.workspace.saveWorkspaceState({
+        userId: login1.user.id,
+        sessionId: login1.session.id,
+        expectedRevision: boot.workspaceState.revision,
+        state: boot.workspaceState,
+        branchRuntimeState: {
+          ...boot.branchView.runtimeState,
+          stage1Error: {
+            errorCode: "PARSE_ERROR",
+            message: "bad json",
+            rawContent: hugeRaw,
+          },
+          stage2Runs: [
+            {
+              ok: false,
+              providerId: "openai",
+              modelId: "gpt-4.1",
+              errorCode: "BAD_JSON",
+              message: "err",
+              rawContent: hugeRaw,
+              latencyMs: 100,
+            },
+          ],
+        },
+      });
+      expect(savedHuge.branchView.runtimeState.stage1Error?.rawContent?.length).toBeLessThanOrEqual(65_600);
+      const run0 = savedHuge.branchView.runtimeState.stage2Runs[0];
+      expect(run0.ok).toBe(false);
+      if (!run0.ok) {
+        expect(run0.rawContent?.length).toBeLessThanOrEqual(65_600);
+      }
+
+      // I2: Evicted sessionId rejected by switchBranch & saveUserProviderConfig
+      container.identity.login({ username: "Alice" });
+      expect(() =>
+        container.workspace.switchBranch(login1.user.id, "main", login1.session.id),
+      ).toThrowError(AppError);
+      expect(() =>
+        container.workspace.saveUserProviderConfig(
+          login1.user.id,
+          { openai: { apiKey: "sk-stolen" } },
+          login1.session.id,
+        ),
+      ).toThrowError(AppError);
+    } finally {
+      container.close();
+    }
+  });
 });

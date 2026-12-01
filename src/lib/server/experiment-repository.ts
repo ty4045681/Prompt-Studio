@@ -376,7 +376,6 @@ export class SqliteExperimentRepository implements ExperimentRepository {
     if (
       actor &&
       group.ownerUserId !== actor.userId &&
-      group.ownerUserId !== "legacy" &&
       actor.role !== "main_maintainer"
     ) {
       throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以重命名该对比组", 403);
@@ -410,7 +409,6 @@ export class SqliteExperimentRepository implements ExperimentRepository {
       if (
         actor &&
         existing.owner_user_id !== actor.userId &&
-        existing.owner_user_id !== "legacy" &&
         actor.role !== "main_maintainer"
       ) {
         throw new AppError("FORBIDDEN_MAIN_ROLE", "仅创建者或主干维护者可以删除该对比记录", 403);

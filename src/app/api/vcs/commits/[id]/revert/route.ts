@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
@@ -10,16 +10,17 @@ export async function POST(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const { id } = await context.params;
     const body = (await parseJsonBody(request)) as {
       branchName?: string;
       message?: string;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
     const targetBranch =
       body.branchName?.trim() ||
-      container.workspace.getBootstrapPayload(ctx.userId).workspaceState.activeBranch;
+      container.workspace.getActiveBranch(ctx.userId);
     const commit = container.vcs.revertCommitOnBranch({
       userId: ctx.userId,
       username: ctx.username,

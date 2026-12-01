@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { MAX_SKILL_FILE_BYTES } from "@/lib/constants";
-import { apiError, handleRouteError } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { normalizeSkillFileName } from "@/lib/server/skill-repository";
 import { getAppContainer } from "@/shared/app-container";
 
@@ -17,7 +17,7 @@ const CreateSkillJsonSchema = z.object({
 
 function resolveTargetBranch(userId: string, explicit?: string | null): string {
   if (explicit && explicit.trim()) return explicit.trim();
-  return getAppContainer().workspace.getBootstrapPayload(userId).workspaceState.activeBranch;
+  return getAppContainer().workspace.getActiveBranch(userId);
 }
 
 export async function GET(request: Request) {
@@ -34,7 +34,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const container = getAppContainer();
     const contentType = request.headers.get("content-type") ?? "";
     const url = new URL(request.url);
@@ -43,11 +43,6 @@ export async function POST(request: Request) {
       const formData = await request.formData();
       const overwrite = formData.get("overwrite") === "true";
       const branchField = formData.get("branchName");
-      const branchName = resolveTargetBranch(
-        ctx.userId,
-        typeof branchField === "string" ? branchField : url.searchParams.get("branch"),
-      );
-
       const files = formData
         .getAll("files")
         .filter((item): item is File => item instanceof File);
@@ -56,11 +51,25 @@ export async function POST(request: Request) {
         return apiError(400, "NO_FILES", "请选择至少一个 .md 文件上传");
       }
 
+      const filePayloads = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name,
+          size: file.size,
+          text: file.size <= MAX_SKILL_FILE_BYTES ? await file.text() : "",
+        })),
+      );
+
+      const ctx = requireRequestContext(request, { touchActivity: true });
+      const branchName = resolveTargetBranch(
+        ctx.userId,
+        typeof branchField === "string" ? branchField : url.searchParams.get("branch"),
+      );
+
       const uploaded: Array<{ name: string; fileName: string }> = [];
       const conflicts: string[] = [];
       const errors: Array<{ fileName: string; message: string }> = [];
 
-      for (const file of files) {
+      for (const file of filePayloads) {
         try {
           const { fileName } = normalizeSkillFileName(file.name);
           if (file.size > MAX_SKILL_FILE_BYTES) {
@@ -79,12 +88,11 @@ export async function POST(request: Request) {
             conflicts.push(fileName);
             continue;
           }
-          const text = await file.text();
           const saved = container.vcs.saveSkillForBranch(
             ctx.userId,
             branchName,
             fileName,
-            text,
+            file.text,
           );
           uploaded.push({ name: saved.name, fileName: saved.fileName });
         } catch (err) {
@@ -121,7 +129,8 @@ export async function POST(request: Request) {
       });
     }
 
-    const body = await request.json();
+    const body = await parseJsonBody(request);
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const parsed = CreateSkillJsonSchema.safeParse(body);
     if (!parsed.success) {
       return apiError(

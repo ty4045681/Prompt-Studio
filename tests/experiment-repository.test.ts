@@ -9,6 +9,8 @@ import {
   formatComparisonCsv,
 } from "@/lib/server/experiment-repository";
 import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
+import { AppError } from "@/shared/errors";
+import { openSqliteDatabase, runMigrations } from "@/shared/sqlite-db";
 import type { Stage1Output, Stage2Inputs, Stage2Output } from "@/types/studio";
 
 describe("experiment-repository", () => {
@@ -182,5 +184,70 @@ describe("experiment-repository", () => {
     expect(bundle.groupHash).toBe(hash);
     expect(bundle.runs).toHaveLength(1);
     expect(bundle.runs[0].modelId).toBe("qwen-max");
+  });
+
+  it("keeps legacy comparison groups read-only for branch_editor (I11)", async () => {
+    const hash = computeStage2InputHash(s2Inputs);
+    await repo.saveRuns(
+      { tenantId: "default", workspaceId: "default", actorId: "legacy", roles: ["admin"] },
+      {
+        inputHash: hash,
+        title: "旧版单机实验组",
+        stage1Inputs: DEFAULT_STAGE1_INPUTS,
+        stage1Output: s1Out,
+        stage2Inputs: s2Inputs,
+        runs: [
+          {
+            providerId: "openai",
+            modelId: "gpt-4.1",
+            temperature: 0.2,
+            stage1Model: "openai:gpt-4.1",
+            stage2Output: sampleStage2Out,
+            renderedPrompt: {
+              system: "sys",
+              user: "usr",
+              usedVariables: [],
+              appendedVariables: [],
+            },
+            rawResponse: "{}",
+            latencyMs: 500,
+            usage: null,
+          },
+        ],
+      },
+    );
+    repo.close();
+
+    // Mark group owner as legacy explicitly and ensure migrations stay valid
+    const rawDb = openSqliteDatabase(dbPath);
+    runMigrations(rawDb);
+    rawDb.prepare("UPDATE comparison_groups SET owner_user_id = 'legacy' WHERE input_hash = ?").run(hash);
+    rawDb.close();
+
+    repo = new SqliteExperimentRepository(dbPath);
+    const list = await repo.listGroups("default", { scope: "team", userId: "u-bob" });
+    expect(list).toHaveLength(1);
+    const runId = list[0].runs[0].id;
+
+    await expect(
+      repo.renameGroup("default", list[0].id, "恶意改名", {
+        userId: "u-bob",
+        role: "branch_editor",
+      }),
+    ).rejects.toThrowError(AppError);
+
+    await expect(
+      repo.deleteRun("default", runId, {
+        userId: "u-bob",
+        role: "branch_editor",
+      }),
+    ).rejects.toThrowError(AppError);
+
+    // Maintainer can still rename legacy groups
+    const ok = await repo.renameGroup("default", list[0].id, "维护者重命名", {
+      userId: "u-alice",
+      role: "main_maintainer",
+    });
+    expect(ok).toBe(true);
   });
 });

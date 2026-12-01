@@ -26,6 +26,11 @@ interface GovernanceSheetProps {
   currentUserId: string;
   currentRole: UserRole;
   onAfterRoleChange: () => Promise<void>;
+  onAuthInvalidated?: (
+    code: "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED",
+    message: string,
+    detail?: Record<string, unknown>,
+  ) => void;
 }
 
 export function GovernanceSheet({
@@ -34,6 +39,7 @@ export function GovernanceSheet({
   currentUserId,
   currentRole,
   onAfterRoleChange,
+  onAuthInvalidated,
 }: GovernanceSheetProps) {
   const [loading, setLoading] = React.useState(false);
   const [members, setMembers] = React.useState<GovernanceMemberView[]>([]);
@@ -55,6 +61,10 @@ export function GovernanceSheet({
     try {
       const res = await fetch("/api/governance/members");
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (data.ok) {
         setMembers(data.members ?? []);
         setRequests(data.requests ?? []);
@@ -65,7 +75,7 @@ export function GovernanceSheet({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onAuthInvalidated]);
 
   React.useEffect(() => {
     if (open) {
@@ -100,6 +110,10 @@ export function GovernanceSheet({
         body: JSON.stringify({ reason: reason.trim() }),
       });
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setFeedback({ type: "error", text: data.message ?? "提交失败" });
         return;
@@ -128,6 +142,10 @@ export function GovernanceSheet({
         },
       );
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setFeedback({ type: "error", text: data.message ?? "审批失败" });
         return;
@@ -156,6 +174,10 @@ export function GovernanceSheet({
         },
       );
       const data = await res.json();
+      if (res.status === 401) {
+        onAuthInvalidated?.(data.errorCode ?? "AUTH_REQUIRED", data.message ?? "", data.data);
+        return;
+      }
       if (!data.ok) {
         setFeedback({ type: "error", text: data.message ?? "权限变更失败" });
         return;

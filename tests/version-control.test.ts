@@ -344,4 +344,186 @@ describe("version-control", () => {
       db.close();
     }
   });
+
+  it("preserves prior teammate notifications on self-merge (C1), preserves baseCommitId (C2), guards active branch deletion (I4), guards revert & empty merges (I9), avoids false reversions in branch-vs-main diff (I10), and writes MergeRequestUpdatedEvent to domain_events (I12)", () => {
+    const db = openSqliteDatabase(dbPath);
+    try {
+      runMigrations(db);
+      seedUsers(db);
+      const uow = new SqliteDatabaseManager(db);
+      const repo = new SqliteVcsRepository(db);
+      const bus = new InMemoryEventBus();
+      const vcs = new VcsService(repo, uow, bus, { defaultSkillsDir: skillsDir });
+      vcs.ensureMainInitialized();
+
+      const now = new Date().toISOString();
+      db.prepare("UPDATE users SET role = 'main_maintainer' WHERE id = 'u-bob'").run();
+      // C1: Bob merges first (seq=1), then Alice merges her own branch (seq=2) -> Alice still has seq=1 unread & popup
+      vcs.createBranch({ userId: "u-bob", name: "work/bob-c1", fromRef: "main" });
+      const bobView = vcs.getEffectiveBranchView("u-bob", "work/bob-c1");
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "work/bob-c1",
+        snapshot: { ...bobView.snapshot, stage1UserPrompt: "Bob change for C1" },
+      });
+      vcs.commitBranchDraft({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "work/bob-c1",
+        message: "Bob commit C1",
+      });
+      vcs.mergeIntoMain({
+        actorUserId: "u-bob",
+        actorUsername: "Bob",
+        sourceBranch: "work/bob-c1",
+        title: "Bob MR 1",
+      });
+
+      vcs.createBranch({ userId: "u-alice", name: "work/alice-c1", fromRef: "main" });
+      const aliceView = vcs.getEffectiveBranchView("u-alice", "work/alice-c1");
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "work/alice-c1",
+        snapshot: { ...aliceView.snapshot, stage2UserPrompt: "Alice change for C1" },
+      });
+      vcs.commitBranchDraft({
+        userId: "u-alice",
+        username: "Alice",
+        branchName: "work/alice-c1",
+        message: "Alice commit C1",
+      });
+      vcs.mergeIntoMain({
+        actorUserId: "u-alice",
+        actorUsername: "Alice",
+        sourceBranch: "work/alice-c1",
+        title: "Alice self merge",
+      });
+
+      const aliceCursor = db
+        .prepare("SELECT last_popup_ack_seq, last_seen_seq FROM user_notification_cursors WHERE user_id = 'u-alice'")
+        .get() as { last_popup_ack_seq: number; last_seen_seq: number } | undefined;
+      expect(aliceCursor?.last_popup_ack_seq ?? 0).toBe(0);
+      expect(aliceCursor?.last_seen_seq ?? 0).toBe(0);
+
+      // C2: Shared branch baseCommitId preserved across concurrent commit before first draft save
+      vcs.createBranch({ userId: "u-alice", name: "feat/c2-shared", fromRef: "main" });
+      const sharedStart = vcs.getEffectiveBranchView("u-alice", "feat/c2-shared");
+      const baseHeadId = sharedStart.headCommit.id;
+
+      // Bob edits stage1SystemPrompt and commits C2
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/c2-shared",
+        baseCommitId: baseHeadId,
+        snapshot: { ...sharedStart.snapshot, stage1SystemPrompt: "Bob committed S1" },
+      });
+      vcs.commitBranchDraft({
+        userId: "u-bob",
+        username: "Bob",
+        branchName: "feat/c2-shared",
+        message: "Bob C2",
+      });
+
+      // Alice opened at baseHeadId and saves first draft changing only stage2SystemPrompt
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "feat/c2-shared",
+        baseCommitId: baseHeadId,
+        snapshot: { ...sharedStart.snapshot, stage2SystemPrompt: "Alice draft S2" },
+      });
+      const synced = vcs.syncBranchHead({ userId: "u-alice", branchName: "feat/c2-shared" });
+      expect(synced.hasConflicts).toBe(false);
+      const afterSync = vcs.getEffectiveBranchView("u-alice", "feat/c2-shared");
+      expect(afterSync.snapshot.stage1SystemPrompt).toBe("Bob committed S1");
+      expect(afterSync.snapshot.stage2SystemPrompt).toBe("Alice draft S2");
+
+      // I10: Branch created before another merge to main, modified on unrelated field, should NOT report reversion of main's new field
+      vcs.createBranch({ userId: "u-bob", name: "feat/i10-behind", fromRef: "main" });
+      const behindStart = vcs.getEffectiveBranchView("u-bob", "feat/i10-behind");
+      // Advance main with stage1CandidateDomains
+      vcs.createBranch({ userId: "u-alice", name: "feat/i10-main-adv", fromRef: "main" });
+      const advView = vcs.getEffectiveBranchView("u-alice", "feat/i10-main-adv");
+      vcs.saveBranchDraft({
+        userId: "u-alice",
+        branchName: "feat/i10-main-adv",
+        snapshot: { ...advView.snapshot, stage1CandidateDomains: "Main New Domains" },
+      });
+      vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "feat/i10-main-adv", message: "adv" });
+      vcs.mergeIntoMain({ actorUserId: "u-alice", actorUsername: "Alice", sourceBranch: "feat/i10-main-adv" });
+
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/i10-behind",
+        snapshot: { ...behindStart.snapshot, stage2OutputSchema: "Bob New Schema" },
+      });
+      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "feat/i10-behind", message: "bob change" });
+      const mrDiff = vcs.diffCommitsOrWorking({
+        userId: "u-bob",
+        mode: "branch-vs-main",
+        branchName: "feat/i10-behind",
+      });
+      expect(mrDiff.fields.find((f) => f.key === "stage1CandidateDomains")?.status).toBe("unchanged");
+      expect(mrDiff.fields.find((f) => f.key === "stage2OutputSchema")?.status).toBe("modified");
+
+      // I12: MergeRequestUpdatedEvent written to domain_events
+      const i10Mr = vcs.createMergeRequest({
+        userId: "u-bob",
+        username: "Bob",
+        sourceBranch: "feat/i10-behind",
+        title: "MR i10",
+      });
+      const mrEventsCount = (
+        db.prepare("SELECT COUNT(*) AS cnt FROM domain_events WHERE event_type = 'MergeRequestUpdatedEvent'").get() as { cnt: number }
+      ).cnt;
+      expect(mrEventsCount).toBeGreaterThanOrEqual(1);
+      vcs.closeMergeRequest({ userId: "u-bob", mergeRequestId: i10Mr.id });
+
+      // I9: No-op branch (no diff vs main) rejected by createMergeRequest / mergeIntoMain with NOTHING_TO_COMMIT
+      vcs.createBranch({ userId: "u-alice", name: "feat/empty-noop", fromRef: "main" });
+      try {
+        vcs.createMergeRequest({
+          userId: "u-alice",
+          username: "Alice",
+          sourceBranch: "feat/empty-noop",
+          title: "empty MR",
+        });
+        expect.unreachable("should throw NOTHING_TO_COMMIT");
+      } catch (err) {
+        expect((err as AppError).code).toBe("NOTHING_TO_COMMIT");
+      }
+
+      // I9: revertCommitOnBranch blocks when dirty draft exists
+      vcs.saveBranchDraft({
+        userId: "u-bob",
+        branchName: "feat/i10-behind",
+        snapshot: { ...behindStart.snapshot, stage1UserPrompt: "dirty unsaved prompt" },
+      });
+      const bobCommitId = vcs.listCommits("feat/i10-behind")[0].id;
+      try {
+        vcs.revertCommitOnBranch({
+          userId: "u-bob",
+          username: "Bob",
+          branchName: "feat/i10-behind",
+          commitId: bobCommitId,
+        });
+        expect.unreachable("should throw DIRTY_DRAFT_REQUIRES_COMMIT");
+      } catch (err) {
+        expect((err as AppError).code).toBe("DIRTY_DRAFT_REQUIRES_COMMIT");
+      }
+
+      // I4: deleteBranch rejects deleting caller's own active_branch
+      db.prepare(
+        `INSERT INTO user_workspace_states (user_id, active_branch, revision, state_json, updated_at)
+         VALUES ('u-alice', 'feat/empty-noop', 1, '{}', ?)`,
+      ).run(now);
+      try {
+        vcs.deleteBranch({ userId: "u-alice", branchName: "feat/empty-noop" });
+        expect.unreachable("should throw BRANCH_IN_USE");
+      } catch (err) {
+        expect((err as AppError).code).toBe("BRANCH_IN_USE");
+      }
+    } finally {
+      db.close();
+    }
+  });
 });

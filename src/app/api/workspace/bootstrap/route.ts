@@ -28,6 +28,11 @@ export async function GET(request: Request) {
         role: user.role,
         sessionEpoch: user.sessionEpoch,
       },
+      session: {
+        id: ctx.sessionId,
+        expiresAt: ctx.sessionExpiresAt,
+      },
+      idleTimeoutSeconds: container.identity.getIdleTimeoutSeconds(),
       ...bootstrap,
       pendingMainUpdates,
       notifications: notifications.notifications,

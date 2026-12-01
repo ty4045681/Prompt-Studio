@@ -31,7 +31,11 @@ export async function POST(request: Request) {
       userCredentials,
     } = parsedReq.data;
 
-    const effectiveCreds = resolveEffectiveUserCredentials(ctx.userId, userCredentials);
+    const effectiveCreds = resolveEffectiveUserCredentials(
+      ctx.userId,
+      userCredentials,
+      targets.map((t) => t.providerId),
+    );
     const batch = await runStage2Batch({
       inputs,
       targets,

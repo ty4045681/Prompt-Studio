@@ -30,6 +30,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Sheet,
   SheetContent,
   SheetHeader,
@@ -50,6 +57,7 @@ interface GitCollabSheetProps {
   currentRole: UserRole;
   activeBranch: string;
   headCommitId: string;
+  baseCommitId?: string;
   isDirty: boolean;
   diffFromHead: SnapshotDiff;
   branches: VcsBranchSummary[];
@@ -58,7 +66,13 @@ interface GitCollabSheetProps {
   onSwitchBranch: (branchName: string) => Promise<void>;
   onRefreshWorkspace: () => Promise<void>;
   onBeforeVcsMutation?: () => Promise<void>;
+  onRescueConflictBranch?: (fromCommitId: string) => Promise<void>;
   onOpenConflictResolver: (ctx: ConflictContextPayload) => void;
+  onAuthInvalidated?: (
+    code: "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED",
+    message: string,
+    detail?: Record<string, unknown>,
+  ) => void;
 }
 
 function LineDiffView({ lines }: { lines: LineDiffEntry[] }) {
@@ -102,6 +116,7 @@ export function GitCollabSheet({
   currentRole,
   activeBranch,
   headCommitId,
+  baseCommitId,
   isDirty,
   diffFromHead,
   branches,
@@ -110,9 +125,12 @@ export function GitCollabSheet({
   onSwitchBranch,
   onRefreshWorkspace,
   onBeforeVcsMutation,
+  onRescueConflictBranch,
   onOpenConflictResolver,
+  onAuthInvalidated,
 }: GitCollabSheetProps) {
   const [tab, setTab] = React.useState<GitSheetTab>(initialTab);
+  const [historyScope, setHistoryScope] = React.useState<"branch" | "main">("branch");
   const [newBranchName, setNewBranchName] = React.useState("");
   const [commitMessage, setCommitMessage] = React.useState("");
   const [mrTitle, setMrTitle] = React.useState("");
@@ -137,39 +155,61 @@ export function GitCollabSheet({
     text: string;
   } | null>(null);
 
+  const handleIf401 = React.useCallback(
+    (res: Response, data: Record<string, unknown>): boolean => {
+      if (res.status === 401) {
+        onAuthInvalidated?.(
+          (data.errorCode as "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED") ??
+            "AUTH_REQUIRED",
+          (data.message as string) ?? "",
+          data.data as Record<string, unknown> | undefined,
+        );
+        return true;
+      }
+      return false;
+    },
+    [onAuthInvalidated],
+  );
+
   React.useEffect(() => {
     if (open) {
       setTab(initialTab);
+      setHistoryScope(focusCommitId ? "main" : "branch");
       setStatusMsg(null);
       setDirtyActionPrompt(null);
       setBranchConflictPrompt(false);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, focusCommitId]);
 
-  const loadHistory = React.useCallback(async (branch?: string) => {
-    const query = branch ? `?branchName=${encodeURIComponent(branch)}` : "";
-    const res = await fetch(`/api/vcs/commits${query}`);
-    const data = await res.json();
-    if (data.ok && Array.isArray(data.commits)) {
-      setCommits(data.commits);
-      if (focusCommitId) {
-        const idx = (data.commits as VcsCommit[]).findIndex((c) => c.id === focusCommitId);
-        if (idx !== -1) {
-          const target = data.commits[idx] as VcsCommit;
-          if (target.parentCommitIds[0]) {
-            setCompareFromId(target.parentCommitIds[0]);
-            setCompareToId(target.id);
+  const loadHistory = React.useCallback(
+    async (branch?: string) => {
+      const query = branch ? `?branchName=${encodeURIComponent(branch)}` : "";
+      const res = await fetch(`/api/vcs/commits${query}`);
+      const data = await res.json();
+      if (handleIf401(res, data)) return;
+      if (data.ok && Array.isArray(data.commits)) {
+        setCommits(data.commits);
+        if (focusCommitId) {
+          const idx = (data.commits as VcsCommit[]).findIndex((c) => c.id === focusCommitId);
+          if (idx !== -1) {
+            const target = data.commits[idx] as VcsCommit;
+            if (target.parentCommitIds[0]) {
+              setCompareFromId(target.parentCommitIds[0]);
+              setCompareToId(target.id);
+            }
           }
         }
       }
-    }
-  }, [focusCommitId]);
+    },
+    [focusCommitId, handleIf401],
+  );
 
   React.useEffect(() => {
     if (open && (tab === "history" || focusCommitId)) {
-      void loadHistory(tab === "history" ? activeBranch : undefined);
+      const targetBranch = historyScope === "main" ? "main" : activeBranch;
+      void loadHistory(targetBranch);
     }
-  }, [open, tab, activeBranch, focusCommitId, loadHistory]);
+  }, [open, tab, historyScope, activeBranch, focusCommitId, loadHistory]);
 
   React.useEffect(() => {
     if (!compareFromId || !compareToId) {
@@ -181,9 +221,10 @@ export function GitCollabSheet({
         `/api/vcs/diff?mode=commits&fromCommitId=${encodeURIComponent(compareFromId)}&toCommitId=${encodeURIComponent(compareToId)}`,
       );
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (data.ok) setCustomDiff(data.diff);
     })();
-  }, [compareFromId, compareToId]);
+  }, [compareFromId, compareToId, handleIf401]);
 
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -202,6 +243,7 @@ export function GitCollabSheet({
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "创建分支失败" });
         return;
@@ -209,6 +251,67 @@ export function GitCollabSheet({
       setNewBranchName("");
       await onRefreshWorkspace();
       setStatusMsg({ type: "success", text: `已创建并切换至分支 ${data.branch.name}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateBranchFromCommit = async (commitId: string) => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await onBeforeVcsMutation?.();
+      const targetName = `feat/from-${commitId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12)}-${Date.now().toString(36).slice(-4)}`;
+      const res = await fetch("/api/vcs/branches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: targetName,
+          fromRef: commitId,
+          switchToBranch: true,
+        }),
+      });
+      const data = await res.json();
+      if (handleIf401(res, data)) return;
+      if (!data.ok) {
+        setStatusMsg({ type: "error", text: data.message ?? "基于提交建分支失败" });
+        return;
+      }
+      await onRefreshWorkspace();
+      setStatusMsg({ type: "success", text: `已基于 ${commitId} 创建并切换至分支 ${data.branch.name}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRescueDraftBranch = async () => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const fromId = baseCommitId || headCommitId;
+      if (onRescueConflictBranch) {
+        await onRescueConflictBranch(fromId);
+      } else {
+        const rescueName = `feat/rescue-${Date.now().toString(36).slice(-4)}`;
+        const res = await fetch("/api/vcs/branches", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: rescueName,
+            fromRef: fromId,
+            switchToBranch: true,
+          }),
+        });
+        const data = await res.json();
+        if (handleIf401(res, data)) return;
+        if (!data.ok) {
+          setStatusMsg({ type: "error", text: data.message ?? "切出新分支失败" });
+          return;
+        }
+        await onRefreshWorkspace();
+      }
+      setBranchConflictPrompt(false);
+      setStatusMsg({ type: "success", text: "已将当前草稿保留并切出为新开发分支" });
     } finally {
       setBusy(false);
     }
@@ -224,6 +327,7 @@ export function GitCollabSheet({
         { method: "DELETE" },
       );
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "删除分支失败" });
         return;
@@ -252,6 +356,7 @@ export function GitCollabSheet({
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         if (data.errorCode === "BRANCH_HEAD_CONFLICT") {
           setBranchConflictPrompt(true);
@@ -278,6 +383,7 @@ export function GitCollabSheet({
         body: JSON.stringify({ branchName: activeBranch }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         if (data.errorCode === "MERGE_CONFLICT" && data.data) {
           onOpenConflictResolver({
@@ -318,6 +424,7 @@ export function GitCollabSheet({
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "还原失败" });
         return;
@@ -347,6 +454,7 @@ export function GitCollabSheet({
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         if (data.errorCode === "DIRTY_DRAFT_REQUIRES_COMMIT") {
           setDirtyActionPrompt({ action: "sync-main", branchName: activeBranch });
@@ -398,6 +506,7 @@ export function GitCollabSheet({
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         if (data.errorCode === "DIRTY_DRAFT_REQUIRES_COMMIT") {
           setDirtyActionPrompt({ action: "create-mr", branchName: activeBranch });
@@ -439,7 +548,11 @@ export function GitCollabSheet({
         },
       );
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
+        if (data.errorCode === "BRANCH_HEAD_CONFLICT") {
+          await onRefreshWorkspace();
+        }
         setStatusMsg({ type: "error", text: data.message ?? "合入 main 失败" });
         return;
       }
@@ -463,6 +576,7 @@ export function GitCollabSheet({
         },
       );
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "关闭合并请求失败" });
         return;
@@ -484,6 +598,7 @@ export function GitCollabSheet({
       `/api/vcs/diff?mode=branch-vs-main&branchName=${encodeURIComponent(branchName)}`,
     );
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok && data.diff) {
       setMrPreviewBranch(branchName);
       setMrPreviewDiff(data.diff);
@@ -513,10 +628,14 @@ export function GitCollabSheet({
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         if (data.errorCode === "DIRTY_DRAFT_REQUIRES_COMMIT") {
           setDirtyActionPrompt({ action: "direct-merge", branchName: activeBranch });
           return;
+        }
+        if (data.errorCode === "BRANCH_HEAD_CONFLICT") {
+          await onRefreshWorkspace();
         }
         setStatusMsg({ type: "error", text: data.message ?? "直合 main 失败" });
         return;
@@ -542,12 +661,13 @@ export function GitCollabSheet({
         },
       );
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (!data.ok) {
         setStatusMsg({ type: "error", text: data.message ?? "回滚失败" });
         return;
       }
       await onRefreshWorkspace();
-      await loadHistory(activeBranch);
+      await loadHistory(historyScope === "main" ? "main" : activeBranch);
       setStatusMsg({ type: "success", text: `已生成反向回滚提交 ${data.commit.id}` });
     } finally {
       setBusy(false);
@@ -789,16 +909,28 @@ export function GitCollabSheet({
                 <div className="space-y-4 pb-6">
                   {branchConflictPrompt && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
-                      <span>该分支已被其他成员提交新版本，请先同步分支最新提交：</span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => void handleSyncHead()}
-                        className="h-7 px-2.5 text-xs"
-                      >
-                        同步分支最新提交
-                      </Button>
+                      <span>该分支已被其他成员提交新版本，可先追平最新提交或将当前草稿切出为新分支：</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void handleSyncHead()}
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          同步分支最新提交
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => void handleRescueDraftBranch()}
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          将当前草稿切出新分支
+                        </Button>
+                      </div>
                     </div>
                   )}
 
@@ -918,6 +1050,67 @@ export function GitCollabSheet({
             <TabsContent value="history" className="min-h-0 flex-1 overflow-hidden pt-3">
               <ScrollArea className="h-[calc(100vh-14rem)] pr-2">
                 <div className="space-y-4 pb-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/30 p-3 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-muted-foreground">查看范围：</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={historyScope === "branch" ? "default" : "outline"}
+                        onClick={() => setHistoryScope("branch")}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        当前分支 ({activeBranch})
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={historyScope === "main" ? "default" : "outline"}
+                        onClick={() => setHistoryScope("main")}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        主干 main
+                      </Button>
+                    </div>
+
+                    {commits.length >= 2 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-muted-foreground">任意两次对比：</span>
+                        <Select
+                          value={compareFromId}
+                          onValueChange={setCompareFromId}
+                        >
+                          <SelectTrigger className="h-7 w-32 font-mono text-[11px]">
+                            <SelectValue placeholder="基线提交" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {commits.map((c) => (
+                              <SelectItem key={c.id} value={c.id} className="font-mono text-xs">
+                                {c.id}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <span className="text-muted-foreground">→</span>
+                        <Select
+                          value={compareToId}
+                          onValueChange={setCompareToId}
+                        >
+                          <SelectTrigger className="h-7 w-32 font-mono text-[11px]">
+                            <SelectValue placeholder="目标提交" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {commits.map((c) => (
+                              <SelectItem key={c.id} value={c.id} className="font-mono text-xs">
+                                {c.id}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+
                   {customDiff && (
                     <div className="space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
                       <div className="flex items-center justify-between text-xs">
@@ -995,7 +1188,18 @@ export function GitCollabSheet({
                               看改动
                             </Button>
                           )}
-                          {!isOnMain && c.parentCommitIds.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void handleCreateBranchFromCommit(c.id)}
+                            className="h-7 gap-1 px-2 text-xs"
+                          >
+                            <GitBranch className="h-3 w-3" />
+                            基于此提交建分支
+                          </Button>
+                          {!isOnMain && historyScope === "branch" && c.parentCommitIds.length > 0 && (
                             <Button
                               type="button"
                               size="sm"

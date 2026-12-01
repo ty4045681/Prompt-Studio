@@ -28,7 +28,11 @@ export async function POST(request: Request) {
     }
 
     const { providerId, userCredentials } = parsedReq.data;
-    const effectiveCreds = resolveEffectiveUserCredentials(ctx.userId, userCredentials);
+    const effectiveCreds = resolveEffectiveUserCredentials(
+      ctx.userId,
+      userCredentials,
+      [providerId],
+    );
     const credentials = resolveProviderCredentials({
       providerId,
       userCredentials: effectiveCreds,

@@ -40,13 +40,25 @@ function truncateLiveRuntimeState(runtime: BranchRuntimeState): BranchRuntimeSta
           ),
         }
       : null,
+    stage1Error: runtime.stage1Error
+      ? {
+          ...runtime.stage1Error,
+          rawContent: runtime.stage1Error.rawContent?.slice(
+            0,
+            LIVE_RAW_RESPONSE_CACHE_CHARS,
+          ),
+        }
+      : null,
     stage2Runs: runtime.stage2Runs.map((run) =>
       run.ok
         ? {
             ...run,
             rawResponse: run.rawResponse.slice(0, LIVE_RAW_RESPONSE_CACHE_CHARS),
           }
-        : run,
+        : {
+            ...run,
+            rawContent: run.rawContent?.slice(0, LIVE_RAW_RESPONSE_CACHE_CHARS),
+          },
     ),
   };
 }
@@ -73,6 +85,12 @@ export class WorkspaceService {
       stateJson: JSON.stringify(defaults),
       updatedAt: params.nowIso,
     });
+  }
+
+  getActiveBranch(userId: string): string {
+    const row = this.repo.getWorkspaceStateRow(userId);
+    const activeBranch = row?.activeBranch ?? "main";
+    return this.vcs.hasBranch(activeBranch) ? activeBranch : "main";
   }
 
   getBootstrapPayload(userId: string): BootstrapPayload {
@@ -108,15 +126,20 @@ export class WorkspaceService {
     userId: string;
     sessionId: string;
     expectedRevision: number;
+    baseCommitId?: string;
     state: GlobalWorkspaceStatePayload;
     branchSnapshot?: WorkspaceAssetSnapshot | null;
     branchRuntimeState?: BranchRuntimeState | null;
   }): { workspaceState: GlobalWorkspaceStatePayload; branchView: EffectiveBranchView } {
+    const sanitizedRuntime = params.branchRuntimeState
+      ? truncateLiveRuntimeState(params.branchRuntimeState)
+      : undefined;
+
     const payloadSize = Buffer.byteLength(
       JSON.stringify({
         state: params.state,
         branchSnapshot: params.branchSnapshot,
-        branchRuntimeState: params.branchRuntimeState,
+        branchRuntimeState: sanitizedRuntime,
       }),
       "utf8",
     );
@@ -127,10 +150,6 @@ export class WorkspaceService {
         413,
       );
     }
-
-    const sanitizedRuntime = params.branchRuntimeState
-      ? truncateLiveRuntimeState(params.branchRuntimeState)
-      : undefined;
 
     const updatedGlobal = this.uow.runInWriteTransaction(() => {
       const currentActiveSessionId = this.repo.getUserActiveSessionId(params.userId);
@@ -160,6 +179,7 @@ export class WorkspaceService {
         this.vcs.saveBranchDraftInTx({
           userId: params.userId,
           branchName: targetBranch,
+          baseCommitId: params.baseCommitId,
           snapshot: params.branchSnapshot,
           runtimeState: sanitizedRuntime,
         });
@@ -199,9 +219,23 @@ export class WorkspaceService {
     };
   }
 
-  switchBranch(userId: string, branchName: string): BootstrapPayload {
+  switchBranch(
+    userId: string,
+    branchName: string,
+    sessionId?: string,
+  ): BootstrapPayload {
     const view = this.vcs.getEffectiveBranchView(userId, branchName);
     this.uow.runInWriteTransaction(() => {
+      if (sessionId) {
+        const activeSessionId = this.repo.getUserActiveSessionId(userId);
+        if (!activeSessionId || activeSessionId !== sessionId) {
+          throw new AppError(
+            "SESSION_EVICTED",
+            "当前设备会话已失效，已阻止切换分支",
+            401,
+          );
+        }
+      }
       const existing = this.repo.getWorkspaceStateRow(userId);
       if (!existing) {
         throw new AppError("USER_NOT_FOUND", "用户工作区尚未初始化", 404);
@@ -245,8 +279,19 @@ export class WorkspaceService {
   saveUserProviderConfig(
     userId: string,
     updates: Partial<Record<ProviderId, ProviderSecretUpdateInput>>,
+    sessionId?: string,
   ): ProviderPublicInfo[] {
     this.uow.runInWriteTransaction(() => {
+      if (sessionId) {
+        const activeSessionId = this.repo.getUserActiveSessionId(userId);
+        if (!activeSessionId || activeSessionId !== sessionId) {
+          throw new AppError(
+            "SESSION_EVICTED",
+            "当前设备会话已失效，已阻止保存渠道配置",
+            401,
+          );
+        }
+      }
       const nowIso = new Date().toISOString();
       for (const providerId of PROVIDER_IDS) {
         const patch = updates[providerId];
@@ -307,10 +352,13 @@ export class WorkspaceService {
 
   resolveServerUserCredentials(
     userId: string,
+    providerIds?: ProviderId[],
   ): Record<string, { apiKey?: string; baseUrl?: string }> {
+    const filterSet = providerIds ? new Set<string>(providerIds) : null;
     const secrets = this.repo.listProviderSecrets(userId);
     const out: Record<string, { apiKey?: string; baseUrl?: string }> = {};
     for (const s of secrets) {
+      if (filterSet && !filterSet.has(s.providerId)) continue;
       const apiKey = s.apiKeyCiphertext
         ? this.cipher.decrypt(s.apiKeyCiphertext)
         : undefined;

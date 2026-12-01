@@ -88,6 +88,7 @@ export function ProviderConfigSheet({
   } | null>(null);
 
   const wasOpenRef = React.useRef(false);
+  const dirtyRef = React.useRef(false);
 
   React.useEffect(() => {
     if (open && !wasOpenRef.current) {
@@ -95,6 +96,7 @@ export function ProviderConfigSheet({
       setClearedKeyProviders({});
       setValidationErrors({});
       setSaveFeedback(null);
+      dirtyRef.current = false;
     }
     wasOpenRef.current = open;
   }, [open, overrides]);
@@ -117,16 +119,30 @@ export function ProviderConfigSheet({
       if (!res.ok) {
         setSaveFeedback({ type: "error", text: res.message ?? "保存渠道配置失败" });
       } else {
-        const sanitizedDraft: ProviderUserOverridesMap = {};
-        for (const [pid, cfg] of Object.entries(nextMap)) {
-          if (!cfg) continue;
-          sanitizedDraft[pid as ProviderId] = {
-            baseUrl: cfg.baseUrl,
-            customModels: cfg.customModels ?? [],
-          };
-        }
-        setDraft(sanitizedDraft);
-        setClearedKeyProviders({});
+        dirtyRef.current = false;
+        setDraft((prev) => {
+          const updated: ProviderUserOverridesMap = { ...prev };
+          for (const [pid, submittedCfg] of Object.entries(nextMap)) {
+            const k = pid as ProviderId;
+            const liveCfg = updated[k];
+            if (!liveCfg || !submittedCfg) continue;
+            if ((liveCfg.apiKey ?? "") === (submittedCfg.apiKey ?? "")) {
+              const copy = { ...liveCfg };
+              delete copy.apiKey;
+              updated[k] = copy;
+            }
+          }
+          return updated;
+        });
+        setClearedKeyProviders((prev) => {
+          const remaining: Partial<Record<ProviderId, boolean>> = {};
+          for (const [pid, flag] of Object.entries(prev)) {
+            if (flag && !nextCleared[pid as ProviderId]) {
+              remaining[pid as ProviderId] = true;
+            }
+          }
+          return remaining;
+        });
         setSaveFeedback({ type: "success", text: "已加密保存至云端账号" });
       }
       return res.ok;
@@ -164,6 +180,7 @@ export function ProviderConfigSheet({
     provider: ProviderPublicInfo,
     patch: { apiKey?: string; baseUrl?: string },
   ) => {
+    dirtyRef.current = true;
     const nextCleared =
       patch.apiKey !== undefined && patch.apiKey.trim().length > 0
         ? { ...clearedKeyProviders, [provider.id]: false }
@@ -180,6 +197,7 @@ export function ProviderConfigSheet({
   };
 
   const handleFieldBlur = async (provider: ProviderPublicInfo) => {
+    if (!dirtyRef.current) return;
     if (!validateProvider(provider, draft, clearedKeyProviders)) return;
     const ok = await persistNow(draft, clearedKeyProviders);
     if (ok && isProviderReady(provider, draft, clearedKeyProviders)) {

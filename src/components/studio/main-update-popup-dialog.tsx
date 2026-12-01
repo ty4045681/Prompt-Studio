@@ -17,6 +17,7 @@ export interface MainUpdateItem {
   seq: number;
   commitId: string;
   sourceBranch: string;
+  actorUserId?: string;
   actorUsername: string;
   title: string;
   summary: { text: string };

@@ -96,7 +96,6 @@ export function ComparisonPanel({
   const canModifyActiveGroup = Boolean(
     activeGroup &&
       (activeGroup.ownerUserId === currentUserId ||
-        activeGroup.ownerUserId === "legacy" ||
         currentRole === "main_maintainer"),
   );
 

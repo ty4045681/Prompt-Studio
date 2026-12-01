@@ -166,6 +166,16 @@ describe("realtime-notification", () => {
 
       for (const ac of controllers) ac.abort();
       acReplay.abort();
+
+      // M3: Already-aborted AbortSignal must not allocate or leak an active SSE connection
+      const acPreAborted = new AbortController();
+      acPreAborted.abort();
+      hub.openStream({
+        userId: "u-alice",
+        sessionId: "sess-aborted",
+        signal: acPreAborted.signal,
+      });
+      expect(hub.getActiveConnectionCount("sess-aborted")).toBe(0);
     } finally {
       hub.closeAll();
       db.close();

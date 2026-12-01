@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 
 export const runtime = "nodejs";
@@ -10,12 +10,13 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const { id } = await context.params;
     const body = (await parseJsonBody(request)) as {
       action?: "close";
       reviewNote?: string;
     };
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
     const mergeRequest = container.vcs.closeMergeRequest({
       userId: ctx.userId,

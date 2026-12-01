@@ -80,6 +80,7 @@ interface AuthUserView {
 }
 
 interface OutboxSyncPayload {
+  baseCommitId?: string;
   state: GlobalWorkspaceStatePayload;
   branchSnapshot?: WorkspaceAssetSnapshot | null;
   branchRuntimeState?: BranchRuntimeState | null;
@@ -144,6 +145,7 @@ export function StudioWorkspace() {
   const [activeBranch, setActiveBranch] = React.useState<string>("main");
   const [isMainBranch, setIsMainBranch] = React.useState<boolean>(true);
   const [headCommitId, setHeadCommitId] = React.useState<string>("");
+  const [branchBaseCommitId, setBranchBaseCommitId] = React.useState<string>("");
   const [isDirtyBranch, setIsDirtyBranch] = React.useState<boolean>(false);
   const [behindCount, setBehindCount] = React.useState<number>(0);
   const [aheadCount, setAheadCount] = React.useState<number>(0);
@@ -256,15 +258,21 @@ export function StudioWorkspace() {
   overridesRef.current = overrides;
   const authUserRef = React.useRef(authUser);
   authUserRef.current = authUser;
+  const activeBranchRef = React.useRef(activeBranch);
+  activeBranchRef.current = activeBranch;
+  const sessionExpiresAtRef = React.useRef<string | null>(null);
+  const idleTimeoutSecondsRef = React.useRef<number>(DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS);
   const notificationsRef = React.useRef(notifications);
   notificationsRef.current = notifications;
   const latestPayloadRef = React.useRef<OutboxSyncPayload | null>(null);
   const outboxRef = React.useRef<SyncOutbox<OutboxSyncPayload> | null>(null);
 
   const resetClientWorkspaceState = React.useCallback(() => {
+    sessionExpiresAtRef.current = null;
     setActiveBranch("main");
     setIsMainBranch(true);
     setHeadCommitId("");
+    setBranchBaseCommitId("");
     setIsDirtyBranch(false);
     setBehindCount(0);
     setAheadCount(0);
@@ -360,6 +368,22 @@ export function StudioWorkspace() {
     [resetClientWorkspaceState],
   );
 
+  const handleIf401 = React.useCallback(
+    (res: Response, data: Record<string, unknown>): boolean => {
+      if (res.status === 401) {
+        handleAuthInvalidated(
+          (data.errorCode as "AUTH_REQUIRED" | "SESSION_EVICTED" | "SESSION_EXPIRED") ??
+            "AUTH_REQUIRED",
+          (data.message as string) ?? "",
+          data.data as Record<string, unknown> | undefined,
+        );
+        return true;
+      }
+      return false;
+    },
+    [handleAuthInvalidated],
+  );
+
   const ensureOutbox = React.useCallback(
     (initialRevision: number) => {
       if (!outboxRef.current) {
@@ -388,6 +412,9 @@ export function StudioWorkspace() {
               setIsDirtyBranch(Boolean(data.branchView.isDirty));
               setDiffFromHead(data.branchView.diffFromHead ?? EMPTY_DIFF);
               setHeadCommitId(data.branchView.headCommit?.id ?? "");
+              if (data.branchView.baseCommitId) {
+                setBranchBaseCommitId(data.branchView.baseCommitId);
+              }
             }
             return { ok: true, revision: data.workspaceState.revision as number };
           },
@@ -494,6 +521,8 @@ export function StudioWorkspace() {
   const applyBootstrapData = React.useCallback(
     (data: {
       user?: AuthUserView;
+      session?: { id?: string; expiresAt?: string };
+      idleTimeoutSeconds?: number;
       workspaceState: GlobalWorkspaceStatePayload;
       branchView: EffectiveBranchView;
       branches: VcsBranchSummary[];
@@ -510,6 +539,12 @@ export function StudioWorkspace() {
         if (data.user) {
           setAuthUser(data.user);
         }
+        if (data.session?.expiresAt) {
+          sessionExpiresAtRef.current = data.session.expiresAt;
+        }
+        if (typeof data.idleTimeoutSeconds === "number" && data.idleTimeoutSeconds > 0) {
+          idleTimeoutSecondsRef.current = data.idleTimeoutSeconds;
+        }
 
         const ws = data.workspaceState;
         const bv = data.branchView;
@@ -518,6 +553,7 @@ export function StudioWorkspace() {
         setActiveBranch(bv.branch.name);
         setIsMainBranch(bv.branch.isProtected);
         setHeadCommitId(bv.headCommit.id);
+        setBranchBaseCommitId(bv.baseCommitId || bv.headCommit.id);
         setIsDirtyBranch(bv.isDirty);
         setBehindCount(bv.behindCount);
         setAheadCount(bv.aheadCount);
@@ -634,9 +670,16 @@ export function StudioWorkspace() {
       const res = await fetch("/api/workspace/bootstrap");
       if (res.status === 401) {
         const data = await res.json();
+        resetClientWorkspaceState();
         setAuthUser(null);
         if (data.errorCode === "SESSION_EXPIRED") {
           setLoginNotice("超过 1 小时无操作，系统已自动登出，请重新登录。");
+        } else if (data.errorCode === "SESSION_EVICTED") {
+          setEvictionState({
+            open: true,
+            username: (data.data?.username as string | undefined) ?? "",
+            evictedByDevice: data.data?.evictedByDevice as string | undefined,
+          });
         }
         return false;
       }
@@ -661,11 +704,12 @@ export function StudioWorkspace() {
         `/api/experiments?scope=${encodeURIComponent(scope)}&branch=${encodeURIComponent(branch)}`,
       );
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (data.ok && Array.isArray(data.groups)) {
         setGroups(data.groups);
       }
     },
-    [comparisonScope, activeBranch],
+    [comparisonScope, activeBranch, handleIf401],
   );
 
   // Build current sync payload snapshot
@@ -727,16 +771,19 @@ export function StudioWorkspace() {
     };
 
     return {
+      baseCommitId: branchBaseCommitId || headCommitId || undefined,
       state: globalState,
       branchSnapshot: isMainBranch ? undefined : branchSnapshot,
       branchRuntimeState,
     };
   }, [
     activeBranch,
+    branchBaseCommitId,
     branchStage2Templates,
     comparisonScope,
     comparisonViewMode,
     fontSize,
+    headCommitId,
     isMainBranch,
     justSavedGroup,
     selectedGroupId,
@@ -799,8 +846,13 @@ export function StudioWorkspace() {
   ]);
 
   // SSE stream connection
+  const authUserId = authUser?.id ?? null;
+  const authSessionEpoch = authUser?.sessionEpoch ?? 0;
+
   React.useEffect(() => {
-    if (!authUser || evictionState.open) return;
+    if (!authUserId || evictionState.open) return;
+    let closed = false;
+    let lastErrorProbeAt = 0;
     const es = new EventSource("/api/events/stream");
 
     es.addEventListener("session_evicted", (e) => {
@@ -810,10 +862,11 @@ export function StudioWorkspace() {
           replacedByDevice?: string;
         };
         outboxRef.current?.freeze();
+        closed = true;
         es.close();
         setEvictionState({
           open: true,
-          username: data.username ?? authUser.displayName,
+          username: data.username ?? authUserRef.current?.displayName ?? "",
           evictedByDevice: data.replacedByDevice,
         });
       } catch {
@@ -823,6 +876,7 @@ export function StudioWorkspace() {
 
     es.addEventListener("session_expired", () => {
       outboxRef.current?.freeze();
+      closed = true;
       es.close();
       resetClientWorkspaceState();
       setAuthUser(null);
@@ -839,7 +893,7 @@ export function StudioWorkspace() {
           actorUsername: string;
           summary: string;
         };
-        if (payload.actorUserId === authUser.id) return;
+        if (payload.actorUserId === authUserId) return;
         const alreadyKnown = notificationsRef.current.some(
           (n) => n.seq === payload.seq,
         );
@@ -847,6 +901,7 @@ export function StudioWorkspace() {
           seq: payload.seq,
           commitId: payload.commitId,
           sourceBranch: payload.sourceBranch,
+          actorUserId: payload.actorUserId,
           actorUsername: payload.actorUsername,
           title: `主干 main 更新（来自 ${payload.sourceBranch}）`,
           summary: { text: payload.summary },
@@ -865,7 +920,16 @@ export function StudioWorkspace() {
         void fetch("/api/vcs/branches")
           .then((r) => r.json())
           .then((d) => {
-            if (d.ok && Array.isArray(d.branches)) setBranches(d.branches);
+            if (d.ok && Array.isArray(d.branches)) {
+              setBranches(d.branches);
+              const cur = (d.branches as VcsBranchSummary[]).find(
+                (b) => b.name === activeBranchRef.current,
+              );
+              if (cur) {
+                setBehindCount(cur.behindCount);
+                setAheadCount(cur.aheadCount);
+              }
+            }
           });
       } catch {
         // ignore
@@ -893,88 +957,165 @@ export function StudioWorkspace() {
         });
     });
 
+    es.onerror = () => {
+      if (closed) return;
+      const now = Date.now();
+      if (now - lastErrorProbeAt < 3000) return;
+      lastErrorProbeAt = now;
+      void fetch("/api/auth/session")
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (handleIf401(res, data)) {
+            closed = true;
+            es.close();
+          } else if (data.ok) {
+            void fetch("/api/vcs/branches")
+              .then((r) => r.json())
+              .then((d) => {
+                if (d.ok && Array.isArray(d.branches)) {
+                  setBranches(d.branches);
+                  const cur = (d.branches as VcsBranchSummary[]).find(
+                    (b) => b.name === activeBranchRef.current,
+                  );
+                  if (cur) {
+                    setBehindCount(cur.behindCount);
+                    setAheadCount(cur.aheadCount);
+                  }
+                }
+              });
+          }
+        })
+        .catch(() => {
+          // transient network failure while offline; EventSource will retry
+        });
+    };
+
     return () => {
+      closed = true;
       es.close();
     };
-  }, [authUser, evictionState.open]);
+  }, [authUserId, authSessionEpoch, evictionState.open, handleIf401, resetClientWorkspaceState]);
 
-  // 60s throttled activity heartbeat + 60m local idle timer fallback
+  // 60s throttled activity heartbeat + multi-tab safe passive session expiry probe
   React.useEffect(() => {
-    if (!authUser || evictionState.open) return;
+    if (!authUserId || evictionState.open) return;
 
     let lastSentAt = Date.now();
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
 
-    const resetIdleTimer = () => {
+    const scheduleIdleProbe = (delayMs?: number) => {
+      if (disposed) return;
       if (idleTimer) clearTimeout(idleTimer);
+      const fallbackMs = idleTimeoutSecondsRef.current * 1000;
+      let targetMs = delayMs ?? fallbackMs;
+      if (delayMs === undefined && sessionExpiresAtRef.current) {
+        const parsed = Date.parse(sessionExpiresAtRef.current);
+        if (Number.isFinite(parsed)) {
+          targetMs = Math.max(1000, parsed - Date.now());
+        }
+      }
       idleTimer = setTimeout(() => {
-        outboxRef.current?.freeze();
-        void fetch("/api/auth/logout", { method: "POST" });
-        setAuthUser(null);
-        setLoginNotice("超过 1 小时无操作，系统已自动登出，请重新登录。");
-      }, DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS * 1000);
+        void (async () => {
+          try {
+            const res = await fetch("/api/auth/session");
+            const data = await res.json().catch(() => ({}));
+            if (handleIf401(res, data)) return;
+            if (data.ok && data.session?.expiresAt) {
+              sessionExpiresAtRef.current = data.session.expiresAt as string;
+              if (typeof data.idleTimeoutSeconds === "number") {
+                idleTimeoutSecondsRef.current = data.idleTimeoutSeconds;
+              }
+              const nextDelay = Math.max(
+                1000,
+                Date.parse(data.session.expiresAt as string) - Date.now(),
+              );
+              scheduleIdleProbe(nextDelay);
+              return;
+            }
+          } catch {
+            // retry shortly on transient network error
+          }
+          scheduleIdleProbe(30_000);
+        })();
+      }, targetMs);
     };
 
     const onActivity = () => {
-      resetIdleTimer();
+      const nextFallbackMs = idleTimeoutSecondsRef.current * 1000;
+      sessionExpiresAtRef.current = new Date(Date.now() + nextFallbackMs).toISOString();
+      scheduleIdleProbe(nextFallbackMs);
       const now = Date.now();
       if (now - lastSentAt >= ACTIVITY_HEARTBEAT_INTERVAL_MS) {
         lastSentAt = now;
         void fetch("/api/auth/heartbeat", { method: "POST" }).then(async (res) => {
-          if (res.status === 401) {
-            const data = await res.json();
-            handleAuthInvalidated(data.errorCode ?? "AUTH_REQUIRED", data.message, data.data);
+          const data = await res.json().catch(() => ({}));
+          if (handleIf401(res, data)) return;
+          if (data.ok && data.expiresAt) {
+            sessionExpiresAtRef.current = data.expiresAt as string;
+            scheduleIdleProbe(
+              Math.max(1000, Date.parse(data.expiresAt as string) - Date.now()),
+            );
           }
         });
       }
     };
 
-    resetIdleTimer();
+    scheduleIdleProbe();
     window.addEventListener("pointerdown", onActivity, { passive: true });
     window.addEventListener("keydown", onActivity, { passive: true });
     window.addEventListener("scroll", onActivity, { passive: true });
 
     return () => {
+      disposed = true;
       if (idleTimer) clearTimeout(idleTimer);
       window.removeEventListener("pointerdown", onActivity);
       window.removeEventListener("keydown", onActivity);
       window.removeEventListener("scroll", onActivity);
     };
-  }, [authUser, evictionState.open, handleAuthInvalidated]);
+  }, [authUserId, authSessionEpoch, evictionState.open, handleIf401]);
 
-  // Keepalive flush on tab hidden or pagehide (critical for mobile handoff)
+  // Flush on tab hidden (full fetch) or pagehide (keepalive <= 60KB when not inFlight)
   React.useEffect(() => {
-    if (!authUser || evictionState.open) return;
+    if (!authUserId || evictionState.open) return;
 
-    const keepaliveFlush = () => {
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") return;
       const payload = latestPayloadRef.current;
       const status = outboxRef.current?.getStatus();
       if (!payload || status?.frozen) return;
-      if (!status?.hasPending && !status?.inFlight) return;
+      if (status?.hasPending) {
+        void outboxRef.current?.flushNow(payload);
+      }
+    };
+
+    const onPageHide = () => {
+      const payload = latestPayloadRef.current;
+      const status = outboxRef.current?.getStatus();
+      if (!payload || status?.frozen || !status?.hasPending || status?.inFlight) return;
+      const body = JSON.stringify({
+        expectedRevision: status.revision,
+        ...payload,
+      });
+      const canKeepalive = new Blob([body]).size <= 60_000;
       void fetch("/api/workspace/state", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        keepalive: true,
-        body: JSON.stringify({
-          expectedRevision: status.revision,
-          ...payload,
-        }),
+        ...(canKeepalive ? { keepalive: true } : {}),
+        body,
       });
     };
 
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") keepaliveFlush();
-    };
-    window.addEventListener("pagehide", keepaliveFlush);
+    window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
-      window.removeEventListener("pagehide", keepaliveFlush);
+      window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [authUser, evictionState.open]);
+  }, [authUserId, evictionState.open]);
 
-  // Auto-select & reconcile models across providers
+  // Auto-select & reconcile models across providers (preserve saved selection on transient fetch error)
   React.useEffect(() => {
     if (providers.length === 0) return;
 
@@ -995,7 +1136,10 @@ export function StudioWorkspace() {
 
     const isTargetAvailable = (target: ModelTarget | null): boolean => {
       if (!target) return false;
-      if (remoteModels[target.providerId]?.loading) return true;
+      const remote = remoteModels[target.providerId];
+      if (!remote || remote.loading || Boolean(remote.error) || remote.fetchedAt === null) {
+        return true;
+      }
       return Boolean(modelsByProvider.get(target.providerId)?.has(target.modelId));
     };
 
@@ -1070,6 +1214,7 @@ export function StudioWorkspace() {
           `/api/skills/match?domain=${encodeURIComponent(trimmed)}&branch=${encodeURIComponent(activeBranch)}`,
         );
         const data = await res.json();
+        if (handleIf401(res, data)) return;
         if (data.ok && data.matched && data.skill) {
           setSkillMatchStatus("matched");
           setStage2Inputs((prev) => ({
@@ -1151,6 +1296,7 @@ export function StudioWorkspace() {
       body: JSON.stringify({ branchName }),
     });
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok) {
       applyBootstrapData(data);
       if (comparisonScope === "branch") {
@@ -1168,11 +1314,41 @@ export function StudioWorkspace() {
       body: JSON.stringify({ name: base, fromRef: "main", switchToBranch: true }),
     });
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok) {
       await loadBootstrap();
       setGitSheetTab("branches");
       setGitSheetOpen(true);
     }
+  };
+
+  const handleRescueConflictBranch = async (fromCommitId: string) => {
+    const syncPayload = buildCurrentSyncPayload();
+    const rescueName = `feat/rescue-${Date.now().toString(36).slice(-4)}`;
+    const res = await fetch("/api/vcs/branches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: rescueName,
+        fromRef: fromCommitId,
+        switchToBranch: false,
+      }),
+    });
+    const data = await res.json();
+    if (handleIf401(res, data) || !data.ok) return;
+
+    await fetch("/api/vcs/branch-draft", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        branchName: rescueName,
+        baseCommitId: fromCommitId,
+        snapshot: syncPayload.branchSnapshot,
+        runtimeState: syncPayload.branchRuntimeState,
+      }),
+    });
+
+    await handleSwitchBranch(rescueName);
   };
 
   const handleSaveProviderConfigs = async (
@@ -1185,6 +1361,9 @@ export function StudioWorkspace() {
       body: JSON.stringify({ overrides: payload }),
     });
     const data = await res.json();
+    if (handleIf401(res, data)) {
+      return { ok: false, message: data.message ?? "会话已失效" };
+    }
     if (!res.ok || !data.ok) {
       return { ok: false, message: data.message ?? "保存失败" };
     }
@@ -1222,7 +1401,7 @@ export function StudioWorkspace() {
     if (isMainBranch) return;
     const res = await fetch("/api/presets/default");
     const data = await res.json();
-    if (!data.ok || !data.preset) return;
+    if (handleIf401(res, data) || !data.ok || !data.preset) return;
     setStage1Inputs(data.preset.stage1);
     setStage1Result(null);
     setStage1Error(null);
@@ -1427,6 +1606,7 @@ export function StudioWorkspace() {
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) return;
       if (data.ok && Array.isArray(data.groups)) {
         await refreshGroups(comparisonScope, activeBranch);
         if (data.group?.id) {
@@ -1447,6 +1627,7 @@ export function StudioWorkspace() {
     formData.append("files", file);
     const res = await fetch("/api/skills", { method: "POST", body: formData });
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok && Array.isArray(data.skills)) {
       setSkills(data.skills);
       if (data.branchView?.snapshot?.skills) {
@@ -1465,6 +1646,7 @@ export function StudioWorkspace() {
       `/api/skills/${encodeURIComponent(fileName)}?branch=${encodeURIComponent(activeBranch)}`,
     );
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok && data.skill) {
       setSkillMatchStatus("fallback");
       setStage2Inputs((prev) => ({
@@ -1504,6 +1686,7 @@ export function StudioWorkspace() {
       },
     );
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok && Array.isArray(data.groups)) {
       setGroups(data.groups);
     }
@@ -1515,6 +1698,7 @@ export function StudioWorkspace() {
       { method: "DELETE" },
     );
     const data = await res.json();
+    if (handleIf401(res, data)) return;
     if (data.ok && Array.isArray(data.groups)) {
       setGroups(data.groups);
     }
@@ -1540,6 +1724,10 @@ export function StudioWorkspace() {
         }),
       });
       const data = await res.json();
+      if (handleIf401(res, data)) {
+        setConflictContext(null);
+        return;
+      }
       if (data.ok) {
         setConflictContext(null);
         setConflictError(null);
@@ -1558,11 +1746,13 @@ export function StudioWorkspace() {
     const maxSeq = pendingPopupUpdates.reduce((m, i) => Math.max(m, i.seq), 0);
     setPendingPopupUpdates([]);
     if (maxSeq > 0) {
-      await fetch("/api/notifications/ack-popup", {
+      const res = await fetch("/api/notifications/ack-popup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ seq: maxSeq }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (handleIf401(res, data)) return;
     }
     if (action === "sync") {
       setGitSheetTab("branches");
@@ -1576,11 +1766,13 @@ export function StudioWorkspace() {
     const maxSeq = notifications.reduce((m, i) => Math.max(m, i.seq), lastSeenSeq);
     setUnreadCount(0);
     setLastSeenSeq(maxSeq);
-    await fetch("/api/notifications/ack-seen", {
+    const res = await fetch("/api/notifications/ack-seen", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seq: maxSeq }),
     });
+    const data = await res.json().catch(() => ({}));
+    handleIf401(res, data);
   };
 
   const readyProviderCount = React.useMemo(
@@ -1632,6 +1824,7 @@ export function StudioWorkspace() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <TopBar
+        currentUserId={authUser.id}
         username={authUser.displayName}
         userRole={authUser.role}
         activeBranch={activeBranch}
@@ -1844,6 +2037,8 @@ export function StudioWorkspace() {
           setSkillsSheetOpen(nextOpen);
         }}
         skills={skills}
+        activeBranch={activeBranch}
+        branchVersionKey={`${activeBranch}:${headCommitId}:${skills.length}`}
         onSkillsChanged={(next) => void handleSkillsChanged(next)}
         initialSelectName={skillFocusName}
         readOnlyMain={isMainBranch}
@@ -1852,6 +2047,7 @@ export function StudioWorkspace() {
           setGitSheetTab("branches");
           setGitSheetOpen(true);
         }}
+        onAuthInvalidated={handleAuthInvalidated}
       />
 
       <ProviderConfigSheet
@@ -1879,6 +2075,7 @@ export function StudioWorkspace() {
         currentRole={authUser.role}
         activeBranch={activeBranch}
         headCommitId={headCommitId}
+        baseCommitId={branchBaseCommitId}
         isDirty={isDirtyBranch}
         diffFromHead={diffFromHead}
         branches={branches}
@@ -1889,10 +2086,12 @@ export function StudioWorkspace() {
           await loadBootstrap();
         }}
         onBeforeVcsMutation={flushOutboxBeforeMutation}
+        onRescueConflictBranch={handleRescueConflictBranch}
         onOpenConflictResolver={(ctx) => {
           setConflictError(null);
           setConflictContext(ctx);
         }}
+        onAuthInvalidated={handleAuthInvalidated}
       />
 
       <GovernanceSheet
@@ -1903,6 +2102,7 @@ export function StudioWorkspace() {
         onAfterRoleChange={async () => {
           await loadBootstrap();
         }}
+        onAuthInvalidated={handleAuthInvalidated}
       />
 
       <ConflictResolverDialog

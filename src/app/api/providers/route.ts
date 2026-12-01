@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
-import { requireRequestContext } from "@/lib/server/request-context";
+import { assertHasSessionCookie, requireRequestContext } from "@/lib/server/request-context";
 import { getAppContainer } from "@/shared/app-container";
 import { PROVIDER_IDS, type ProviderId } from "@/types/studio";
 
@@ -34,8 +34,9 @@ export async function GET(request: Request) {
 
 export async function PUT(request: Request) {
   try {
-    const ctx = requireRequestContext(request, { touchActivity: true });
+    assertHasSessionCookie(request);
     const body = await parseJsonBody(request);
+    const ctx = requireRequestContext(request, { touchActivity: true });
     const parsed = PutProvidersSchema.safeParse(body);
     if (!parsed.success) {
       return apiError(400, "VALIDATION_ERROR", "渠道配置格式无效");
@@ -51,6 +52,7 @@ export async function PUT(request: Request) {
     const providers = getAppContainer().workspace.saveUserProviderConfig(
       ctx.userId,
       filtered,
+      ctx.sessionId,
     );
     return NextResponse.json({
       ok: true,
