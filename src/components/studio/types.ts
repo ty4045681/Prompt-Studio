@@ -56,10 +56,15 @@ export function buildUserCredentialsPayload(
 export function isProviderReady(
   provider: ProviderPublicInfo,
   overrides: ProviderUserOverridesMap,
+  clearedKeyProviders?: Partial<Record<ProviderId, boolean>>,
 ): boolean {
   const userCfg = overrides[provider.id];
-  const hasUserKey = Boolean(userCfg?.apiKey?.trim());
-  const hasCustomBase = Boolean(userCfg?.baseUrl?.trim());
+  const hasNewKey = Boolean(userCfg?.apiKey?.trim());
+  const hasStoredKey = Boolean(
+    provider.hasUserKey && !clearedKeyProviders?.[provider.id],
+  );
+  const hasUserKey = hasNewKey || hasStoredKey;
+  const hasCustomBase = Boolean(userCfg?.baseUrl?.trim() || provider.customBaseUrl?.trim());
   if (hasCustomBase) {
     return hasUserKey;
   }

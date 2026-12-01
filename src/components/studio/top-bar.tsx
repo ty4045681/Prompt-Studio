@@ -1,8 +1,20 @@
 "use client";
 
 import * as React from "react";
-import { BookOpen, Car, KeyRound, RotateCcw } from "lucide-react";
+import {
+  BookOpen,
+  Car,
+  GitBranch,
+  KeyRound,
+  Loader2,
+  LogOut,
+  RotateCcw,
+  Shield,
+  ShieldCheck,
+} from "lucide-react";
 import { FontSizeToggle } from "@/components/font-size-toggle";
+import type { MainUpdateItem } from "@/components/studio/main-update-popup-dialog";
+import { NotificationPopover } from "@/components/studio/notification-popover";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
   AlertDialog,
@@ -17,52 +29,140 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatBranchBadgeSummary } from "@/lib/collab-ui-helpers";
+import type { UserRole } from "@/modules/identity-session/domain/models";
 
 interface TopBarProps {
+  username: string;
+  userRole: UserRole;
+  activeBranch: string;
+  isMainBranch: boolean;
+  isDirtyBranch: boolean;
+  behindCount: number;
+  aheadCount: number;
+  syncingStatusText?: string | null;
+  loggingOut: boolean;
+  notifications: MainUpdateItem[];
+  unreadCount: number;
+  lastSeenSeq: number;
   skillCount: number;
   readyProviderCount: number;
   totalProviderCount: number;
   onResetDefault: () => void;
   onOpenSkills: () => void;
   onOpenProviders: () => void;
+  onOpenGitSheet: () => void;
+  onOpenGovernanceSheet: () => void;
+  onMarkAllNotificationsSeen: () => void;
+  onSyncFromNotification: () => void;
+  onInspectCommit: (commitId: string) => void;
+  onLogout: () => void;
 }
 
 export function TopBar({
+  username,
+  userRole,
+  activeBranch,
+  isMainBranch,
+  isDirtyBranch,
+  behindCount,
+  aheadCount,
+  syncingStatusText,
+  loggingOut,
+  notifications,
+  unreadCount,
+  lastSeenSeq,
   skillCount,
   readyProviderCount,
   totalProviderCount,
   onResetDefault,
   onOpenSkills,
   onOpenProviders,
+  onOpenGitSheet,
+  onOpenGovernanceSheet,
+  onMarkAllNotificationsSeen,
+  onSyncFromNotification,
+  onInspectCommit,
+  onLogout,
 }: TopBarProps) {
+  const branchSummary = formatBranchBadgeSummary({
+    name: activeBranch,
+    isProtected: isMainBranch,
+    isDirty: isDirtyBranch,
+    behindCount,
+    aheadCount,
+  });
+
   return (
     <header className="sticky top-0 z-40 h-14 border-b border-border bg-card">
-      <div className="mx-auto flex h-full max-w-[1480px] items-center justify-between gap-3 px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="mx-auto flex h-full max-w-[1480px] items-center justify-between gap-2 px-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Car className="h-4 w-4" />
           </span>
-          <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
+          <h1 className="hidden truncate text-sm font-semibold tracking-tight text-foreground lg:block lg:text-base">
             车载推荐 Prompt Studio
           </h1>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenGitSheet}
+            title={branchSummary.statusLabel}
+            className="h-8 max-w-[230px] gap-1.5 px-2.5 text-xs"
+          >
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-primary" />
+            <span className="truncate font-mono">{activeBranch}</span>
+            {isDirtyBranch && (
+              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+            )}
+            {behindCount > 0 && (
+              <Badge variant="info" className="px-1 py-0 text-[10px] tabular-nums">
+                -{behindCount}
+              </Badge>
+            )}
+          </Button>
+
+          {syncingStatusText && (
+            <span className="hidden text-[11px] text-muted-foreground xl:inline">
+              {syncingStatusText}
+            </span>
+          )}
         </div>
 
         <nav
           aria-label="全局工具栏"
-          className="flex shrink-0 items-center gap-2"
+          className="flex shrink-0 items-center gap-1.5 sm:gap-2"
         >
+          <NotificationPopover
+            notifications={notifications}
+            unreadCount={unreadCount}
+            lastSeenSeq={lastSeenSeq}
+            onMarkAllSeen={onMarkAllNotificationsSeen}
+            onSyncFromNotification={onSyncFromNotification}
+            onInspectCommit={onInspectCommit}
+          />
+
           <AlertDialog>
             <AlertDialogTrigger asChild>
-              <Button type="button" variant="outline" size="sm" className="h-9 gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isMainBranch}
+                title={isMainBranch ? "受保护 main 分支不可重置" : "载入默认样例"}
+                className="h-9 gap-1.5 px-2.5"
+              >
                 <RotateCcw className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">载入默认样例</span>
+                <span className="hidden xl:inline">载入默认</span>
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>载入默认样例？</AlertDialogTitle>
                 <AlertDialogDescription>
-                  将把 Stage 1 与 Stage 2 的编辑器内容重置为内置新能源晚高峰样例，已上传的 Skill 文档与已保存的对比记录保留不变。
+                  将把当前分支的 Stage 1 与 Stage 2 编辑器内容重置为内置新能源晚高峰样例，已上传的 Skill 文档与已保存的对比记录保留不变。
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -79,10 +179,10 @@ export function TopBar({
             variant="outline"
             size="sm"
             onClick={onOpenSkills}
-            className="h-9 gap-1.5"
+            className="h-9 gap-1.5 px-2.5"
           >
             <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Skill 文档库</span>
+            <span className="hidden md:inline">Skill库</span>
             <Badge variant="secondary" className="px-1.5 py-0 text-[11px] tabular-nums">
               {skillCount}
             </Badge>
@@ -93,10 +193,10 @@ export function TopBar({
             variant="outline"
             size="sm"
             onClick={onOpenProviders}
-            className="h-9 gap-1.5"
+            className="h-9 gap-1.5 px-2.5"
           >
             <KeyRound className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">模型与 Key</span>
+            <span className="hidden md:inline">模型与Key</span>
             <Badge
               variant={readyProviderCount > 0 ? "success" : "secondary"}
               className="px-1.5 py-0 text-[11px] tabular-nums"
@@ -105,8 +205,52 @@ export function TopBar({
             </Badge>
           </Button>
 
-          <FontSizeToggle />
-          <ThemeToggle />
+          <div className="hidden sm:flex sm:items-center sm:gap-1.5">
+            <FontSizeToggle />
+            <ThemeToggle />
+          </div>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onOpenGovernanceSheet}
+            className="h-8 gap-1 px-2 text-xs"
+            title="查看成员与主干权限"
+          >
+            {userRole === "main_maintainer" ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+            )}
+            <span className="hidden lg:inline">
+              {userRole === "main_maintainer" ? "主干维护" : "分支编辑"}
+            </span>
+          </Button>
+
+          <div className="flex items-center gap-1.5 pl-1">
+            <span
+              className="max-w-[104px] truncate text-xs font-semibold text-foreground"
+              title={username}
+            >
+              {username}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loggingOut}
+              onClick={onLogout}
+              className="h-8 gap-1 px-2.5 text-xs"
+            >
+              {loggingOut ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LogOut className="h-3.5 w-3.5" />
+              )}
+              <span>{loggingOut ? "保存中" : "登出"}</span>
+            </Button>
+          </div>
         </nav>
       </div>
     </header>
