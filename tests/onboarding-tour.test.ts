@@ -10,6 +10,7 @@ import {
   normalizeOnboardingTourState,
   readLocalTourState,
   resolveNextTourStatus,
+  resolveTourReturnFocusTarget,
   shouldAutoStartOnboardingTour,
   writeLocalTourState,
 } from "@/lib/onboarding-tour";
@@ -387,5 +388,38 @@ describe("tour-positioning engine", () => {
     expect(computeScrollTopForTarget({ top: 120, left: 0, width: 400, height: 240 }, 0, 800)).toBeNull();
     expect(computeScrollTopForTarget({ top: 20, left: 0, width: 400, height: 240 }, 300, 800)).toBe(240);
     expect(computeScrollTopForTarget({ top: 900, left: 0, width: 400, height: 240 }, 0, 800)).toBe(820);
+  });
+});
+
+describe("resolveTourReturnFocusTarget", () => {
+  it("returns the topbar help trigger when activeElement is inside [role='menu']", () => {
+    const topbarTrigger = { focus: () => {} } as unknown as HTMLElement;
+    const menuNode = {} as Element;
+    const menuItem = {
+      focus: () => {},
+      closest: (selector: string) => (selector === '[role="menu"]' ? menuNode : null),
+    } as unknown as Element;
+    const doc = {
+      querySelector: (selector: string) =>
+        selector === '[data-tour="topbar-tour"]' ? topbarTrigger : null,
+    };
+
+    expect(resolveTourReturnFocusTarget(menuItem, doc)).toBe(topbarTrigger);
+  });
+
+  it("returns activeElement directly when it is focusable and not inside [role='menu']", () => {
+    const standaloneButton = {
+      focus: () => {},
+      closest: () => null,
+    } as unknown as Element;
+    const doc = {
+      querySelector: () => null,
+    };
+
+    expect(resolveTourReturnFocusTarget(standaloneButton, doc)).toBe(standaloneButton);
+    expect(resolveTourReturnFocusTarget(null, doc)).toBeNull();
+    expect(
+      resolveTourReturnFocusTarget({ closest: () => null } as unknown as Element, doc),
+    ).toBeNull();
   });
 });

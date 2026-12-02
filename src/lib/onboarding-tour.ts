@@ -275,7 +275,7 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
     chapter: "collab",
     title: "全部核心功能已解锁，准备开始吧！",
     summary:
-      "恭喜你完成全工作台导览！以后任何时候想再看一遍，或者想直接跳到某一节复习，都可以随时点击右上角的「新手引导」按钮。",
+      "恭喜你完成全工作台导览！以后任何时候想再看一遍，或者想直接跳到某一节复习，都可以随时点击右上角的「帮助」按钮。",
     highlights: [
       "下方为你整理了实时的「上手前 3 步检查清单」，缺哪步可直接一键跳转处理。",
       "建议先用内置样例完整跑通一次 Stage 1 → Stage 2 → 保存到对比集，体验最直观。",
@@ -460,4 +460,20 @@ export function getTourChapterProgress(
       firstStepIndex,
     };
   });
+}
+
+export function resolveTourReturnFocusTarget(
+  activeElement: Element | null,
+  doc: Pick<Document, "querySelector"> | null,
+): HTMLElement | null {
+  if (!activeElement) return null;
+  if (activeElement.closest?.('[role="menu"]')) {
+    return (
+      (doc?.querySelector('[data-tour="topbar-tour"]') as HTMLElement | null) ??
+      null
+    );
+  }
+  return typeof (activeElement as Partial<HTMLElement>).focus === "function"
+    ? (activeElement as HTMLElement)
+    : null;
 }

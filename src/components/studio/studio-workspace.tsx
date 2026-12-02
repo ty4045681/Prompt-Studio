@@ -53,6 +53,7 @@ import {
   normalizeOnboardingTourState,
   readLocalTourState,
   resolveNextTourStatus,
+  resolveTourReturnFocusTarget,
   shouldAutoStartOnboardingTour,
   writeLocalTourState,
   type OnboardingTourState,
@@ -2100,7 +2101,10 @@ export function StudioWorkspace() {
 
   const handleStartTour = React.useCallback(() => {
     if (typeof document !== "undefined") {
-      tourReturnFocusRef.current = document.activeElement as HTMLElement | null;
+      tourReturnFocusRef.current = resolveTourReturnFocusTarget(
+        document.activeElement,
+        document,
+      );
     }
     setSkillsSheetOpen(false);
     setProvidersSheetOpen(false);

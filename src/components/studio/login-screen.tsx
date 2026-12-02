@@ -1,11 +1,13 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Car, Loader2, LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { getGuideHref } from "@/lib/help-topics";
 
 interface LoginScreenProps {
   onLoginSuccess: (payload: {
@@ -130,6 +132,15 @@ export function LoginScreen({ onLoginSuccess, noticeMessage }: LoginScreenProps)
               )}
             </Button>
           </form>
+
+          <div className="pt-1 text-center">
+            <Link
+              href={getGuideHref()}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:underline"
+            >
+              <span>第一次使用？查看使用手册 →</span>
+            </Link>
+          </div>
         </CardContent>
       </Card>
     </div>

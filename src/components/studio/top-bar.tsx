@@ -5,6 +5,8 @@ import {
   BookOpen,
   Car,
   CircleHelp,
+  Compass,
+  ExternalLink,
   GitBranch,
   KeyRound,
   Loader2,
@@ -30,7 +32,15 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { formatBranchBadgeSummary } from "@/lib/collab-ui-helpers";
+import { TOPBAR_FAQ_ANCHOR_ID, getGuideHref } from "@/lib/help-topics";
 import type { UserRole } from "@/modules/identity-session/domain/models";
 
 interface TopBarProps {
@@ -247,25 +257,57 @@ export function TopBar({
             </Button>
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-tour="topbar-tour"
-            onClick={onStartTour}
-            title="新手引导（完整功能导览）"
-            aria-label="打开新手引导"
-            className="relative h-8 gap-1.5 px-2.5 text-xs"
-          >
-            <CircleHelp className="h-3.5 w-3.5 text-primary" />
-            <span className="hidden 2xl:inline">新手引导</span>
-            {tourPending && (
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 shrink-0 rounded-full bg-primary"
-              />
-            )}
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-tour="topbar-tour"
+                title="帮助与使用手册"
+                aria-label="打开帮助菜单"
+                className="relative h-8 gap-1.5 px-2.5 text-xs"
+              >
+                <CircleHelp className="h-3.5 w-3.5 text-primary" />
+                <span className="hidden 2xl:inline">帮助</span>
+                {tourPending && (
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 shrink-0 rounded-full bg-primary"
+                  />
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuItem onSelect={onStartTour} className="gap-2">
+                <Compass className="h-4 w-4 text-primary" />
+                <span>新手引导（2 分钟交互导览）</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild className="gap-2">
+                <a
+                  href={getGuideHref()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <BookOpen className="h-4 w-4 text-muted-foreground" />
+                  <span>完整使用手册</span>
+                  <ExternalLink className="ml-auto h-3.5 w-3.5 text-muted-foreground" />
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild className="gap-2">
+                <a
+                  href={getGuideHref(TOPBAR_FAQ_ANCHOR_ID)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <CircleHelp className="h-4 w-4 text-muted-foreground" />
+                  <span>常见问题与排查</span>
+                  <ExternalLink className="ml-auto h-3.5 w-3.5 text-muted-foreground" />
+                </a>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           <div className="flex items-center gap-1.5 pl-1">
             <span
