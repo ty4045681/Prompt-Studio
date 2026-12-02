@@ -1,4 +1,27 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  GUIDE_ROUTE_PATH,
+  HELP_TOPICS,
+  TOPBAR_FAQ_ANCHOR_ID,
+  getGuideHref,
+  getHelpTopic,
+  listHelpTopics,
+  type HelpTopicId,
+} from "@/lib/help-topics";
+import {
+  DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
+  DEFAULT_TEMPERATURE,
+  LLM_REQUEST_TIMEOUT_MS,
+  MAX_SKILL_FILE_BYTES,
+  MODEL_FETCH_TIMEOUT_MS,
+  PROVIDER_REGISTRY,
+  STAGE1_VARIABLES,
+  STAGE2_MAX_PARALLEL_MODELS,
+  STAGE2_VARIABLES,
+  WORKSPACE_AUTOSAVE_DEBOUNCE_MS,
+} from "@/lib/constants";
 import {
   ALLOWED_LINK_PROTOCOLS,
   MANUAL_DOC_RELATIVE_PATH,
@@ -254,5 +277,120 @@ describe("manual-markdown parser & search engine", () => {
       .map((b) => (b.type === "blockquote" ? b.tone : null));
 
     expect(tones).toEqual(["tip", "tip", "warning", "warning", "default"]);
+  });
+});
+
+describe("help-topics registry & user-manual.md contract", () => {
+  it("normalizes /guide hrefs with optional anchor IDs", () => {
+    expect(GUIDE_ROUTE_PATH).toBe("/guide");
+    expect(TOPBAR_FAQ_ANCHOR_ID).toBe("faq");
+    expect(getGuideHref()).toBe("/guide");
+    expect(getGuideHref("")).toBe("/guide");
+    expect(getGuideHref("   ")).toBe("/guide");
+    expect(getGuideHref("#")).toBe("/guide");
+    expect(getGuideHref("stage1-params")).toBe("/guide#stage1-params");
+    expect(getGuideHref("#faq")).toBe("/guide#faq");
+    expect(getGuideHref("  #git-conflicts  ")).toBe("/guide#git-conflicts");
+  });
+
+  it("defines all 10 contextual help topics matching Spec Table 5 with concise summaries and bullets", () => {
+    const expectedIds: HelpTopicId[] = [
+      "stage1-variables",
+      "stage1-params",
+      "stage2-skill-matching",
+      "stage2-controls",
+      "comparison-overview",
+      "providers-config",
+      "skills-library",
+      "git-collab-overview",
+      "git-conflicts-resolve",
+      "governance-roles",
+    ];
+
+    const topics = listHelpTopics();
+    expect(topics).toHaveLength(10);
+    expect(Object.keys(HELP_TOPICS).sort()).toEqual([...expectedIds].sort());
+
+    for (const id of expectedIds) {
+      const topic = getHelpTopic(id);
+      expect(topic.id).toBe(id);
+      expect(topic.title.trim().length).toBeGreaterThan(0);
+      expect(topic.summary.trim().length).toBeGreaterThan(0);
+      expect(topic.bullets.length).toBeGreaterThanOrEqual(2);
+      expect(topic.bullets.length).toBeLessThanOrEqual(3);
+      for (const bullet of topic.bullets) {
+        expect(bullet.trim().length).toBeGreaterThan(0);
+      }
+      expect(topic.anchorId.trim().length).toBeGreaterThan(0);
+      expect(topic.anchorId.startsWith("#")).toBe(false);
+    }
+  });
+
+  it("parses real docs/user-manual.md with 9 chapters, all 13 contract anchors, valid topic targets, and source-verified facts", () => {
+    const manualPath = path.join(process.cwd(), ...MANUAL_DOC_RELATIVE_PATH);
+    const rawMarkdown = fs.readFileSync(manualPath, "utf8");
+    const doc = parseManualMarkdown(rawMarkdown);
+
+    expect(doc.sections).toHaveLength(9);
+    expect(new Set(doc.allAnchors).size).toBe(doc.allAnchors.length);
+
+    const expectedContractAnchors = [
+      "quick-start",
+      "providers",
+      "skills",
+      "skills-matching",
+      "stage1",
+      "stage1-variables",
+      "stage1-params",
+      "stage2",
+      "comparison",
+      "git-collab",
+      "git-conflicts",
+      "notifications-governance",
+      "faq",
+    ];
+    for (const anchor of expectedContractAnchors) {
+      expect(doc.allAnchors).toContain(anchor);
+    }
+
+    for (const topic of listHelpTopics()) {
+      expect(doc.allAnchors).toContain(topic.anchorId);
+    }
+    expect(doc.allAnchors).toContain(TOPBAR_FAQ_ANCHOR_ID);
+
+    // Baseline source constants & provider names must stay consistent in the manual
+    expect(rawMarkdown).toContain(String(MAX_SKILL_FILE_BYTES / 1024)); // 512
+    expect(rawMarkdown).toContain(String(LLM_REQUEST_TIMEOUT_MS / 1000)); // 90
+    expect(rawMarkdown).toContain(String(MODEL_FETCH_TIMEOUT_MS / 1000)); // 15
+    expect(rawMarkdown).toContain(String(DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS / 60)); // 60
+    expect(rawMarkdown).toContain(String(STAGE2_MAX_PARALLEL_MODELS)); // 4
+    expect(rawMarkdown).toContain(String(DEFAULT_TEMPERATURE)); // 0.2
+    expect(rawMarkdown).toContain(String(WORKSPACE_AUTOSAVE_DEBOUNCE_MS)); // 600
+    expect(rawMarkdown).toContain("branch_editor");
+    expect(rawMarkdown).toContain("main_maintainer");
+
+    for (const provider of Object.values(PROVIDER_REGISTRY)) {
+      const shortName = provider.name.split("（")[0];
+      expect(rawMarkdown).toContain(shortName);
+    }
+    for (const v of STAGE1_VARIABLES) {
+      expect(rawMarkdown).toContain(v.key);
+    }
+    for (const v of STAGE2_VARIABLES) {
+      expect(rawMarkdown).toContain(v.key);
+    }
+
+    // Must not contain raw javascript: or unsafe data: links
+    expect(rawMarkdown).not.toMatch(/javascript:/i);
+    expect(rawMarkdown).not.toMatch(/\]\(\s*data:/i);
+  });
+
+  it("provides root README.md linking to docs/user-manual.md and /guide", () => {
+    const readmePath = path.join(process.cwd(), "README.md");
+    const readme = fs.readFileSync(readmePath, "utf8");
+    expect(readme).toContain("docs/user-manual.md");
+    expect(readme).toContain("/guide");
+    expect(readme).toContain("pnpm dev");
+    expect(readme).toContain("pnpm test");
   });
 });
