@@ -102,6 +102,8 @@ export function TopBar({
   onInspectCommit,
   onLogout,
 }: TopBarProps) {
+  const launchingTourRef = React.useRef(false);
+
   const branchSummary = formatBranchBadgeSummary({
     name: activeBranch,
     isProtected: isMainBranch,
@@ -257,7 +259,13 @@ export function TopBar({
             </Button>
           </div>
 
-          <DropdownMenu>
+          <DropdownMenu
+            onOpenChange={(open) => {
+              if (open) {
+                launchingTourRef.current = false;
+              }
+            }}
+          >
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
@@ -278,8 +286,23 @@ export function TopBar({
                 )}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-64">
-              <DropdownMenuItem onSelect={onStartTour} className="gap-2">
+            <DropdownMenuContent
+              align="end"
+              className="w-64"
+              onCloseAutoFocus={(e) => {
+                if (launchingTourRef.current) {
+                  launchingTourRef.current = false;
+                  e.preventDefault();
+                }
+              }}
+            >
+              <DropdownMenuItem
+                onSelect={() => {
+                  launchingTourRef.current = true;
+                  onStartTour();
+                }}
+                className="gap-2"
+              >
                 <Compass className="h-4 w-4 text-primary" />
                 <span>新手引导（2 分钟交互导览）</span>
               </DropdownMenuItem>

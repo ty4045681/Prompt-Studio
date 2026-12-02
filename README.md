@@ -8,7 +8,7 @@
 - **多模型横向对比与导出**：按 7 项 Stage 2 入参的 SHA-256 指纹自动归组保存结果，支持「我的对比 / 当前分支 / 全部团队」三视角与表格/并排卡片视图切换，并支持导出 CSV（含推理 Token 拆分）与结构化 JSON 实验包。
 - **团队版本协作与权限治理**：内置受保护 `main` 主干基线、个人开发分支（`work/<用户名>`）、600ms 草稿自动云端保存、Myers 逐行 Diff、三方合并冲突解决、MR 合并请求与 SSE 主干更新实时通知，支持 `branch_editor` 与 `main_maintainer` 分级治理。
 - **个人密钥安全托管**：支持 OpenRouter、OpenAI、DeepSeek、通义千问（百炼）、豆包（火山方舟）、Google Gemini 共 6 家 OpenAI 兼容服务商，个人 API Key 使用 AES-256-GCM 加密托管与掩码只写保护。
-- **使用手册与站内微帮助**：仓库内置单一事实源手册 [docs/user-manual.md](docs/user-manual.md)，并在站内提供免登录阅读页 [`/guide`](/guide)（支持目录追踪、关键词实时检索、章节锚点复制、4 档字号与主题同步以及打印导出 PDF）。
+- **使用手册与站内微帮助**：仓库内置单一事实源手册 [docs/user-manual.md](docs/user-manual.md)，并在站内提供免登录阅读页 `/guide`（支持目录追踪、关键词实时检索、章节锚点复制、4 档字号与主题同步以及打印导出 PDF）。
 
 ## 运行环境要求
 

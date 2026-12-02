@@ -30,6 +30,9 @@ import {
   resolveManualTargetAnchor,
   sanitizeManualHref,
   searchManualDocument,
+  type ManualBlock,
+  type ManualInline,
+  type ManualSection,
 } from "@/lib/manual-markdown";
 
 describe("manual-markdown parser & search engine", () => {
@@ -385,11 +388,74 @@ describe("help-topics registry & user-manual.md contract", () => {
     expect(rawMarkdown).not.toMatch(/\]\(\s*data:/i);
   });
 
+  it("contains no literal backticks inside parsed strong nodes across docs/user-manual.md", () => {
+    const manualPath = path.join(process.cwd(), ...MANUAL_DOC_RELATIVE_PATH);
+    const rawMarkdown = fs.readFileSync(manualPath, "utf8");
+    const doc = parseManualMarkdown(rawMarkdown);
+
+    const offendingStrongNodes: Array<{ location: string; text: string }> = [];
+
+    const inspectInlines = (inlines: ManualInline[], location: string) => {
+      for (const node of inlines) {
+        if (node.type === "strong" && node.text.includes("`")) {
+          offendingStrongNodes.push({ location, text: node.text });
+        }
+      }
+    };
+
+    const inspectBlocks = (blocks: ManualBlock[], location: string) => {
+      for (const block of blocks) {
+        switch (block.type) {
+          case "paragraph":
+          case "heading":
+            inspectInlines(block.inlines, location);
+            break;
+          case "list":
+            for (const item of block.items) {
+              inspectInlines(item, location);
+            }
+            break;
+          case "table":
+            for (const header of block.headers) {
+              inspectInlines(header, location);
+            }
+            for (const row of block.rows) {
+              for (const cell of row) {
+                inspectInlines(cell, location);
+              }
+            }
+            break;
+          case "blockquote":
+            for (const line of block.quoteBlocks) {
+              inspectInlines(line, location);
+            }
+            break;
+          case "code":
+          case "hr":
+            break;
+        }
+      }
+    };
+
+    const inspectSections = (sections: ManualSection[]) => {
+      for (const section of sections) {
+        inspectBlocks(section.blocks, `${section.id} (${section.title})`);
+        inspectSections(section.children);
+      }
+    };
+
+    inspectBlocks(doc.introBlocks, "intro");
+    inspectSections(doc.sections);
+
+    expect(offendingStrongNodes).toEqual([]);
+  });
+
   it("provides root README.md linking to docs/user-manual.md and /guide", () => {
     const readmePath = path.join(process.cwd(), "README.md");
     const readme = fs.readFileSync(readmePath, "utf8");
     expect(readme).toContain("docs/user-manual.md");
     expect(readme).toContain("/guide");
+    expect(readme).not.toContain("](/guide)");
     expect(readme).toContain("pnpm dev");
     expect(readme).toContain("pnpm test");
   });

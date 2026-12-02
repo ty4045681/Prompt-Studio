@@ -90,22 +90,27 @@ function SectionHeading({
   const isCopied = copiedAnchorId === id;
 
   return (
-    <Tag
-      id={id}
+    <div
       className={cn(
-        "group scroll-mt-20 flex flex-wrap items-center gap-2 text-foreground",
-        level === 2
-          ? "border-b border-border pb-2.5 text-2xl font-bold tracking-tight"
-          : "text-lg font-semibold tracking-tight",
+        "group flex flex-wrap items-center gap-2",
+        level === 2 && "border-b border-border pb-2.5",
       )}
     >
-      <span>
+      <Tag
+        id={id}
+        className={cn(
+          "scroll-mt-20 text-foreground",
+          level === 2
+            ? "text-2xl font-bold tracking-tight"
+            : "text-lg font-semibold tracking-tight",
+        )}
+      >
         {highlightQuery ? (
           <HighlightText text={title} query={highlightQuery} />
         ) : (
           title
         )}
-      </span>
+      </Tag>
       <button
         type="button"
         data-print-hidden
@@ -131,7 +136,7 @@ function SectionHeading({
           </>
         )}
       </button>
-    </Tag>
+    </div>
   );
 }
 

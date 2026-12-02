@@ -3,7 +3,11 @@
 import * as React from "react";
 import Link from "next/link";
 import { AlertTriangle, Check, Copy, ExternalLink, Lightbulb } from "lucide-react";
-import type { ManualBlock, ManualInline } from "@/lib/manual-markdown";
+import {
+  sanitizeManualHref,
+  type ManualBlock,
+  type ManualInline,
+} from "@/lib/manual-markdown";
 import { cn } from "@/lib/utils";
 
 export interface ManualMarkdownRendererProps {
@@ -102,12 +106,16 @@ function renderInlineNodes(inlines: ManualInline[], keyPrefix: string): React.Re
           </code>
         );
       case "link": {
-        const isExternal = /^https?:\/\//i.test(node.href);
+        const safeHref = sanitizeManualHref(node.href);
+        if (safeHref === null) {
+          return <React.Fragment key={key}>{node.text}</React.Fragment>;
+        }
+        const isExternal = /^https?:\/\//i.test(safeHref);
         if (isExternal) {
           return (
             <a
               key={key}
-              href={node.href}
+              href={safeHref}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-0.5 font-medium text-primary underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
@@ -117,26 +125,33 @@ function renderInlineNodes(inlines: ManualInline[], keyPrefix: string): React.Re
             </a>
           );
         }
-        if (node.href.startsWith("/")) {
+        if (
+          safeHref.startsWith("/") &&
+          !safeHref.startsWith("//") &&
+          !safeHref.startsWith("/\\")
+        ) {
           return (
             <Link
               key={key}
-              href={node.href}
+              href={safeHref}
               className="font-medium text-primary underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
             >
               {node.text}
             </Link>
           );
         }
-        return (
-          <a
-            key={key}
-            href={node.href}
-            className="font-medium text-primary underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
-          >
-            {node.text}
-          </a>
-        );
+        if (safeHref.startsWith("#")) {
+          return (
+            <a
+              key={key}
+              href={safeHref}
+              className="font-medium text-primary underline decoration-primary/40 underline-offset-4 transition-colors hover:decoration-primary"
+            >
+              {node.text}
+            </a>
+          );
+        }
+        return <React.Fragment key={key}>{node.text}</React.Fragment>;
       }
     }
   });
