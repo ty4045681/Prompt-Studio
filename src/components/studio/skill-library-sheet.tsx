@@ -10,6 +10,7 @@ import {
   Upload,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -304,12 +305,15 @@ export function SkillLibrarySheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="max-w-4xl p-0">
         <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">
-            <span>Skill 文档库</span>
-            <Badge variant="secondary" className="tabular-nums">
-              {skills.length} 份 .md
-            </Badge>
-          </SheetTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <SheetTitle className="flex items-center gap-2">
+              <span>Skill 文档库</span>
+              <Badge variant="secondary" className="tabular-nums">
+                {skills.length} 份 .md
+              </Badge>
+            </SheetTitle>
+            <ContextualHelpPopover topicId="skills-library" />
+          </div>
         </SheetHeader>
 
         <div className="flex flex-1 flex-col overflow-hidden">

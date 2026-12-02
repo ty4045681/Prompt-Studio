@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { getGuideHref } from "@/lib/help-topics";
 import {
   ONBOARDING_TOUR_STEPS,
   TOUR_CHAPTERS,
@@ -666,79 +668,93 @@ export function OnboardingTourOverlay({
 
           {/* Final step live readiness checklist */}
           {step.id === "complete" && (
-            <div className="space-y-2.5 rounded-xl border border-border bg-muted/25 p-3.5">
-              <div className="text-xs font-semibold text-foreground">
-                上手前 3 步检查清单
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
-                  {context.readyProviderCount > 0 ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <CircleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  )}
-                  <span>
-                    ① 模型服务商：
-                    {context.readyProviderCount > 0
-                      ? `已就绪 ${context.readyProviderCount}/${context.totalProviderCount}`
-                      : "尚未配置可用 Key"}
-                  </span>
+            <>
+              <div className="space-y-2.5 rounded-xl border border-border bg-muted/25 p-3.5">
+                <div className="text-xs font-semibold text-foreground">
+                  上手前 3 步检查清单
                 </div>
-                {context.readyProviderCount === 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={onQuickOpenProviders}
-                    className="h-7 gap-1 px-2 text-xs"
-                  >
-                    <KeyRound className="h-3 w-3" />
-                    去配置模型与Key
-                  </Button>
-                )}
-              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
-                  {!context.isMainBranch ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <CircleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  )}
-                  <span>
-                    ② 工作分支：
-                    {!context.isMainBranch ? (
-                      <>
-                        当前位于{" "}
-                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
-                          {context.activeBranch}
-                        </code>
-                      </>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    {context.readyProviderCount > 0 ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                     ) : (
-                      "当前在只读 main 基线"
+                      <CircleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                     )}
-                  </span>
+                    <span>
+                      ① 模型服务商：
+                      {context.readyProviderCount > 0
+                        ? `已就绪 ${context.readyProviderCount}/${context.totalProviderCount}`
+                        : "尚未配置可用 Key"}
+                    </span>
+                  </div>
+                  {context.readyProviderCount === 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={onQuickOpenProviders}
+                      className="h-7 gap-1 px-2 text-xs"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      去配置模型与Key
+                    </Button>
+                  )}
                 </div>
-                {context.isMainBranch && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={onQuickCreateBranch}
-                    className="h-7 gap-1 px-2 text-xs"
-                  >
-                    <GitBranch className="h-3 w-3" />
-                    基于 main 新建开发分支
-                  </Button>
-                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    {!context.isMainBranch ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <CircleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    )}
+                    <span>
+                      ② 工作分支：
+                      {!context.isMainBranch ? (
+                        <>
+                          当前位于{" "}
+                          <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
+                            {context.activeBranch}
+                          </code>
+                        </>
+                      ) : (
+                        "当前在只读 main 基线"
+                      )}
+                    </span>
+                  </div>
+                  {context.isMainBranch && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={onQuickCreateBranch}
+                      className="h-7 gap-1 px-2 text-xs"
+                    >
+                      <GitBranch className="h-3 w-3" />
+                      基于 main 新建开发分支
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span>③ 推荐首测：运行默认样例 Stage 1 → 跑 Stage 2 → 保存到对比集</span>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
-                <span>③ 推荐首测：运行默认样例 Stage 1 → 跑 Stage 2 → 保存到对比集</span>
+              <div className="flex items-center justify-end">
+                <a
+                  href={getGuideHref()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                  <span>需要查字段或排障？打开完整使用手册 ↗</span>
+                </a>
               </div>
-            </div>
+            </>
           )}
         </div>
 
