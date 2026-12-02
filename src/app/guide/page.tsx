@@ -28,11 +28,17 @@ export default async function GuidePage() {
     const raw = await readFile(filePath, "utf8");
     document = parseManualMarkdown(raw);
   } catch (error) {
-    const message =
-      error instanceof Error && error.message
-        ? error.message
-        : "未知读取错误";
-    loadError = `无法读取手册文件（${MANUAL_DOC_RELATIVE_PATH.join("/")}）：${message}`;
+    console.error("[guide] Failed to read user manual:", error);
+    const errorCode =
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      typeof (error as { code?: unknown }).code === "string"
+        ? (error as { code: string }).code
+        : null;
+    loadError = errorCode
+      ? `无法读取手册文件（${MANUAL_DOC_RELATIVE_PATH.join("/")}，错误码：${errorCode}），请确认文件存在且可读。`
+      : `无法读取手册文件（${MANUAL_DOC_RELATIVE_PATH.join("/")}），请稍后重试。`;
   }
 
   return <ManualReader document={document} loadError={loadError} />;

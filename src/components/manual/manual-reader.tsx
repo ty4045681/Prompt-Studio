@@ -59,7 +59,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
         part.toLowerCase() === lowerTarget ? (
           <mark
             key={index}
-            className="rounded-xs bg-amber-200/80 px-0.5 font-medium text-foreground dark:bg-amber-500/35 dark:text-amber-100"
+            className="rounded-xs bg-amber-200/80 px-0.5 font-medium text-foreground dark:bg-amber-500/35 dark:text-amber-100 print:bg-amber-200 print:text-slate-950"
           >
             {part}
           </mark>

@@ -230,6 +230,54 @@ body {
     white-space: pre-wrap !important;
     word-break: break-word !important;
     overflow: visible !important;
+    background: transparent !important;
+    color: #0f172a !important;
+  }
+
+  code {
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  pre code {
+    background-color: transparent !important;
+    border-color: transparent !important;
+  }
+
+  .manual-code-card {
+    background-color: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+  }
+
+  .manual-code-header {
+    background-color: #f1f5f9 !important;
+    border-color: #cbd5e1 !important;
+    color: #334155 !important;
+  }
+
+  blockquote {
+    background-color: #f8fafc !important;
+    border-color: #94a3b8 !important;
+    color: #0f172a !important;
+  }
+
+  blockquote[data-manual-tone="tip"] {
+    background-color: #ecfdf5 !important;
+    border-color: #059669 !important;
+    color: #064e3b !important;
+  }
+
+  blockquote[data-manual-tone="warning"] {
+    background-color: #fffbeb !important;
+    border-color: #d97706 !important;
+    color: #78350f !important;
+  }
+
+  mark {
+    background-color: #fde68a !important;
+    color: #0f172a !important;
   }
 
   th {

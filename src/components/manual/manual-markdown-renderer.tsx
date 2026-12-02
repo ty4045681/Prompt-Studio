@@ -27,13 +27,13 @@ const BLOCKQUOTE_TONE_CONFIG: Record<
 > = {
   tip: {
     containerClass:
-      "border-emerald-500/70 bg-emerald-50/75 text-emerald-950 dark:border-emerald-500/60 dark:bg-emerald-950/35 dark:text-emerald-100",
+      "border-emerald-500/70 bg-emerald-50/75 text-emerald-950 dark:border-emerald-500/60 dark:bg-emerald-950/35 dark:text-emerald-100 print:border-emerald-600 print:bg-emerald-50 print:text-emerald-950",
     label: null,
     Icon: Lightbulb,
   },
   warning: {
     containerClass:
-      "border-amber-500/80 bg-amber-50/85 text-amber-950 dark:border-amber-500/60 dark:bg-amber-950/35 dark:text-amber-100",
+      "border-amber-500/80 bg-amber-50/85 text-amber-950 dark:border-amber-500/60 dark:bg-amber-950/35 dark:text-amber-100 print:border-amber-600 print:bg-amber-50 print:text-amber-950",
     label: null,
     Icon: AlertTriangle,
   },
@@ -168,8 +168,8 @@ function CodeBlockCard({ language, code }: { language: string; code: string }) {
   };
 
   return (
-    <div className="manual-avoid-break my-4 overflow-hidden rounded-lg border border-border bg-muted/50 dark:bg-slate-900/70">
-      <div className="flex items-center justify-between border-b border-border/80 bg-muted/70 px-3 py-1.5 text-xs text-muted-foreground dark:bg-slate-900">
+    <div className="manual-avoid-break manual-code-card my-4 overflow-hidden rounded-lg border border-border bg-muted/50 dark:bg-slate-900/70 print:border-slate-300 print:bg-slate-50">
+      <div className="manual-code-header flex items-center justify-between border-b border-border/80 bg-muted/70 px-3 py-1.5 text-xs text-muted-foreground dark:bg-slate-900 print:border-slate-300 print:bg-slate-100 print:text-slate-700">
         <span className="font-mono uppercase tracking-wider">
           {language || "text"}
         </span>
@@ -325,6 +325,7 @@ export function ManualMarkdownRenderer({
             return (
               <blockquote
                 key={keyPrefix}
+                data-manual-tone={block.tone}
                 className={cn(
                   "manual-avoid-break my-4 flex gap-3 rounded-r-lg border-l-4 px-4 py-3 text-sm leading-7",
                   toneConfig.containerClass,
