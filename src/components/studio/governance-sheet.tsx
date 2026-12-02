@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { Check, Loader2, Shield, ShieldCheck, UserPlus, X } from "lucide-react";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import type {
   GovernanceAuditLog,
   GovernanceMemberView,
@@ -199,13 +200,16 @@ export function GovernanceSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="max-w-2xl p-0">
         <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-primary" />
-            <span>成员与主干权限治理</span>
-            <Badge variant={currentRole === "main_maintainer" ? "success" : "secondary"}>
-              {currentRole === "main_maintainer" ? "主干维护者" : "分支编辑者"}
-            </Badge>
-          </SheetTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <SheetTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              <span>成员与主干权限治理</span>
+              <Badge variant={currentRole === "main_maintainer" ? "success" : "secondary"}>
+                {currentRole === "main_maintainer" ? "主干维护者" : "分支编辑者"}
+              </Badge>
+            </SheetTitle>
+            <ContextualHelpPopover topicId="governance-roles" />
+          </div>
         </SheetHeader>
 
         <ScrollArea className="flex-1 px-6 py-4">

@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { ConflictContextPayload } from "@/components/studio/conflict-resolver-dialog";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import type { UserRole } from "@/modules/identity-session/domain/models";
 import type {
   LineDiffEntry,
@@ -703,14 +704,17 @@ export function GitCollabSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="max-w-4xl p-0">
         <SheetHeader>
-          <SheetTitle className="flex flex-wrap items-center gap-2">
-            <GitBranch className="h-4 w-4 text-primary" />
-            <span>版本协作管理</span>
-            <Badge variant={isOnMain ? "secondary" : "info"} className="font-mono text-xs">
-              {activeBranch}
-            </Badge>
-            {isDirty && <Badge variant="warning">未提交改动</Badge>}
-          </SheetTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <SheetTitle className="flex flex-wrap items-center gap-2">
+              <GitBranch className="h-4 w-4 text-primary" />
+              <span>版本协作管理</span>
+              <Badge variant={isOnMain ? "secondary" : "info"} className="font-mono text-xs">
+                {activeBranch}
+              </Badge>
+              {isDirty && <Badge variant="warning">未提交改动</Badge>}
+            </SheetTitle>
+            <ContextualHelpPopover topicId="git-collab-overview" />
+          </div>
         </SheetHeader>
 
         <div className="flex flex-1 flex-col overflow-hidden px-6 py-4">

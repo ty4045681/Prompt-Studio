@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import { SingleModelSelect } from "@/components/studio/model-selector";
 import { PromptEditorCard } from "@/components/studio/prompt-editor-card";
 import { PromptPreviewDialog } from "@/components/studio/prompt-preview-dialog";
@@ -202,6 +203,8 @@ export function Stage1Panel({
             </PopoverContent>
           </Popover>
 
+          <ContextualHelpPopover topicId="stage1-params" align="end" />
+
           <Button
             type="button"
             variant="outline"
@@ -247,6 +250,7 @@ export function Stage1Panel({
               <span className="text-xs text-muted-foreground">
                 Prompt 模板 · 围栏数据 · 真实数据快照 · 官方标准知识库 · 决策域候选集 · 输出格式规范
               </span>
+              <ContextualHelpPopover topicId="stage1-variables" />
             </div>
             {collapsed && (
               <Badge variant="secondary" className="text-[11px]">

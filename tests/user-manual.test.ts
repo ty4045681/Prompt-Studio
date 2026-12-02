@@ -394,3 +394,54 @@ describe("help-topics registry & user-manual.md contract", () => {
     expect(readme).toContain("pnpm test");
   });
 });
+
+describe("ContextualHelpPopover mounts & XSS/a11y safety", () => {
+  it("mounts all 10 HELP_TOPICS via topicId in studio components with zero orphan topics", () => {
+    const studioDir = path.join(process.cwd(), "src", "components", "studio");
+    const studioFiles = fs
+      .readdirSync(studioDir)
+      .filter((name) => name.endsWith(".tsx"))
+      .map((name) => fs.readFileSync(path.join(studioDir, name), "utf8"));
+    const combinedStudioSource = studioFiles.join("\n");
+
+    const allTopicIds = Object.keys(HELP_TOPICS) as HelpTopicId[];
+    expect(allTopicIds).toHaveLength(10);
+
+    for (const topicId of allTopicIds) {
+      expect(combinedStudioSource).toContain(`topicId="${topicId}"`);
+    }
+  });
+
+  it("enforces z-[55], Escape propagation guard, and zero dangerouslySetInnerHTML in manual & popover components", () => {
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+
+    const popoverPath = path.join(
+      process.cwd(),
+      "src",
+      "components",
+      "studio",
+      "contextual-help-popover.tsx",
+    );
+    expect(fs.existsSync(popoverPath)).toBe(true);
+    const popoverSource = fs.readFileSync(popoverPath, "utf8");
+    expect(popoverSource).toContain("z-[55]");
+    expect(popoverSource).toContain("onEscapeKeyDown");
+    expect(popoverSource).toContain("collisionPadding={16}");
+    expect(popoverSource).toContain("max-h-[75vh]");
+    expect(popoverSource).toContain("overflow-y-auto");
+    expect(popoverSource).not.toMatch(/\bmodal\s*=\s*\{?\s*true/);
+    expect(stripComments(popoverSource)).not.toContain("dangerouslySetInnerHTML");
+
+    const manualDir = path.join(process.cwd(), "src", "components", "manual");
+    const manualFiles = fs
+      .readdirSync(manualDir)
+      .filter((name) => name.endsWith(".tsx"));
+    expect(manualFiles.length).toBeGreaterThan(0);
+
+    for (const fileName of manualFiles) {
+      const source = fs.readFileSync(path.join(manualDir, fileName), "utf8");
+      expect(stripComments(source)).not.toContain("dangerouslySetInnerHTML");
+    }
+  });
+});

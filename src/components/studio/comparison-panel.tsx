@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { CarCardPreview } from "@/components/studio/car-card-preview";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import { RawResponseDialog } from "@/components/studio/raw-response-dialog";
 import { TokenUsageDisplay } from "@/components/studio/token-usage-badge";
 import {
@@ -135,6 +136,7 @@ export function ComparisonPanel({
           <Badge variant="secondary" className="tabular-nums">
             {groups.length} 组
           </Badge>
+          <ContextualHelpPopover topicId="comparison-overview" />
 
           <Select
             value={scope}

@@ -15,6 +15,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import { isProviderReady, type RemoteModelsMap } from "@/components/studio/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -322,7 +323,10 @@ export function ProviderConfigSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="max-w-2xl p-0">
         <SheetHeader className="flex-row items-center justify-between gap-3">
-          <SheetTitle>模型与 API Key 配置</SheetTitle>
+          <div className="flex items-center gap-2">
+            <SheetTitle>模型与 API Key 配置</SheetTitle>
+            <ContextualHelpPopover topicId="providers-config" />
+          </div>
           <div className="flex items-center gap-2">
             <Button
               type="button"

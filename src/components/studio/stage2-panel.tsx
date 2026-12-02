@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
 import { CarCardPreview } from "@/components/studio/car-card-preview";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import { MultiModelPopover, SingleModelSelect } from "@/components/studio/model-selector";
 import { PromptEditorCard } from "@/components/studio/prompt-editor-card";
 import { PromptPreviewDialog } from "@/components/studio/prompt-preview-dialog";
@@ -269,6 +270,8 @@ export function Stage2Panel({
               onCheckedChange={onToggleLock}
             />
           </div>
+
+          <ContextualHelpPopover topicId="stage2-controls" />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -421,8 +424,9 @@ export function Stage2Panel({
           {/* 自动承接与 Skill 匹配状态条 */}
           <div data-tour="stage2-bridge">
             {!hasStage1Result ? (
-              <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground">
-                等待 Stage 1 完成后自动承接场景、决策域并匹配同名 Skill
+              <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground">
+                <span>等待 Stage 1 完成后自动承接场景、决策域并匹配同名 Skill</span>
+                <ContextualHelpPopover topicId="stage2-skill-matching" />
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-2.5">
@@ -517,6 +521,8 @@ export function Stage2Panel({
                       </Button>
                     </div>
                   )}
+
+                  <ContextualHelpPopover topicId="stage2-skill-matching" align="end" />
                 </div>
               </div>
             )}

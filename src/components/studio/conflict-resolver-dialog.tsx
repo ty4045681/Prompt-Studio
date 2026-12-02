@@ -3,6 +3,7 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, GitMerge, Loader2 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
+import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -95,16 +96,19 @@ export function ConflictResolverDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
       <DialogContent className="flex max-h-[88vh] max-w-5xl flex-col gap-3 overflow-hidden">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-600" />
-            <span>
-              解决合并冲突（{context.mode === "sync-main" ? "从 main 同步" : "拉取分支最新提交"} ·{" "}
-              {context.branchName}）
-            </span>
-            <Badge variant={allResolved ? "success" : "warning"} className="tabular-nums">
-              已处理 {resolvedCount}/{context.conflicts.length}
-            </Badge>
-          </DialogTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              <span>
+                解决合并冲突（{context.mode === "sync-main" ? "从 main 同步" : "拉取分支最新提交"} ·{" "}
+                {context.branchName}）
+              </span>
+              <Badge variant={allResolved ? "success" : "warning"} className="tabular-nums">
+                已处理 {resolvedCount}/{context.conflicts.length}
+              </Badge>
+            </DialogTitle>
+            <ContextualHelpPopover topicId="git-conflicts-resolve" />
+          </div>
           <DialogDescription>
             逐项选择保留当前分支、目标版本，或在下方融合编辑器中手动合并后生成提交。
           </DialogDescription>
