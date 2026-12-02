@@ -48,6 +48,7 @@ import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
 import {
   ONBOARDING_TOUR_VERSION,
   createDefaultOnboardingTourState,
+  isTourStateAhead,
   mergeTourStates,
   normalizeOnboardingTourState,
   readLocalTourState,
@@ -275,6 +276,7 @@ export function StudioWorkspace() {
   const [tourStepIndex, setTourStepIndex] = React.useState(0);
   const tourAutoTriggeredRef = React.useRef(false);
   const tourReturnFocusRef = React.useRef<HTMLElement | null>(null);
+  const pendingTourBackfillRef = React.useRef<OnboardingTourState | null>(null);
 
   const applyingHydrationRef = React.useRef(false);
   const overridesRef = React.useRef(overrides);
@@ -379,6 +381,8 @@ export function StudioWorkspace() {
     setTourOpen(false);
     setTourStepIndex(0);
     tourAutoTriggeredRef.current = false;
+    tourReturnFocusRef.current = null;
+    pendingTourBackfillRef.current = null;
   }, []);
 
   const handleAuthInvalidated = React.useCallback(
@@ -714,11 +718,16 @@ export function StudioWorkspace() {
       }
 
       const effectiveUserId = data.user?.id ?? authUserRef.current?.id ?? null;
-      const mergedTour = mergeTourStates(
-        normalizeOnboardingTourState(ws.onboardingTour),
-        effectiveUserId ? readLocalTourState(effectiveUserId) : null,
-      );
+      const serverTour = normalizeOnboardingTourState(ws.onboardingTour);
+      const localTour = effectiveUserId ? readLocalTourState(effectiveUserId) : null;
+      const mergedTour = mergeTourStates(serverTour, localTour);
       setOnboardingTourState(mergedTour);
+      if (effectiveUserId && (!localTour || isTourStateAhead(mergedTour, localTour))) {
+        writeLocalTourState(effectiveUserId, mergedTour);
+      }
+      pendingTourBackfillRef.current = isTourStateAhead(mergedTour, serverTour)
+        ? mergedTour
+        : null;
     },
     [ensureOutbox, fetchAllReadyModels, fontSize, setFontSize, setTheme, theme],
   );
@@ -924,6 +933,11 @@ export function StudioWorkspace() {
   React.useEffect(() => {
     if (applyingHydrationRef.current && !booting && authUser) {
       applyingHydrationRef.current = false;
+      const backfill = pendingTourBackfillRef.current;
+      if (backfill && !evictionState.open) {
+        pendingTourBackfillRef.current = null;
+        void outboxRef.current?.flushNow(buildCurrentSyncPayload());
+      }
     }
   });
 
@@ -1495,22 +1509,39 @@ export function StudioWorkspace() {
     }
   };
 
-  const handleCreateBranchFromMain = async () => {
-    await flushOutboxBeforeMutation();
-    const base = `feat/${(authUser?.displayName ?? "dev").toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
-    const res = await fetch("/api/vcs/branches", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: base, fromRef: "main", switchToBranch: true }),
-    });
-    const data = await res.json();
-    if (handleIf401(res, data)) return;
-    if (data.ok) {
-      await loadBootstrap();
-      setGitSheetTab("branches");
-      setGitSheetOpen(true);
-    }
-  };
+  const handleCreateBranchFromMain = React.useCallback(
+    async (options?: { overrideTourState?: OnboardingTourState }): Promise<boolean> => {
+      if (authUserRef.current && !evictionState.open) {
+        const syncPayload = buildCurrentSyncPayload();
+        const finalPayload = options?.overrideTourState
+          ? {
+              ...syncPayload,
+              state: {
+                ...syncPayload.state,
+                onboardingTour: options.overrideTourState,
+              },
+            }
+          : syncPayload;
+        await outboxRef.current?.flushNow(finalPayload);
+      }
+      const base = `feat/${(authUserRef.current?.displayName ?? "dev").toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
+      const res = await fetch("/api/vcs/branches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: base, fromRef: "main", switchToBranch: true }),
+      });
+      const data = await res.json();
+      if (handleIf401(res, data)) return false;
+      if (data.ok) {
+        await loadBootstrap();
+        setGitSheetTab("branches");
+        setGitSheetOpen(true);
+        return true;
+      }
+      return false;
+    },
+    [buildCurrentSyncPayload, evictionState.open, handleIf401, loadBootstrap],
+  );
 
   const handleRescueConflictBranch = async (fromCommitId: string) => {
     const syncPayload = buildCurrentSyncPayload();
@@ -1982,6 +2013,10 @@ export function StudioWorkspace() {
   const handleAckPopup = async (action: "sync" | "main" | "dismiss") => {
     const maxSeq = pendingPopupUpdates.reduce((m, i) => Math.max(m, i.seq), 0);
     setPendingPopupUpdates([]);
+    if (action === "sync") {
+      setGitSheetTab("branches");
+      setGitSheetOpen(true);
+    }
     if (maxSeq > 0) {
       const res = await fetch("/api/notifications/ack-popup", {
         method: "POST",
@@ -1991,10 +2026,7 @@ export function StudioWorkspace() {
       const data = await res.json().catch(() => ({}));
       if (handleIf401(res, data)) return;
     }
-    if (action === "sync") {
-      setGitSheetTab("branches");
-      setGitSheetOpen(true);
-    } else if (action === "main") {
+    if (action === "main") {
       await handleSwitchBranch("main");
     }
   };
@@ -2021,14 +2053,16 @@ export function StudioWorkspace() {
     stage1Result || stage2Inputs.stage1Result.recommended_domain.trim(),
   );
 
-  const hasBlockingModalForTour =
+  const hasActiveSystemModalForTour =
     evictionState.open ||
-    pendingPopupUpdates.length > 0 ||
     Boolean(conflictContext) ||
     skillsSheetOpen ||
     providersSheetOpen ||
     gitSheetOpen ||
     governanceSheetOpen;
+
+  const hasBlockingModalForTour =
+    hasActiveSystemModalForTour || pendingPopupUpdates.length > 0;
 
   React.useEffect(() => {
     if (booting || !authUser) return;
@@ -2047,17 +2081,19 @@ export function StudioWorkspace() {
   }, [booting, authUser, onboardingTourState, hasBlockingModalForTour]);
 
   React.useEffect(() => {
-    if (evictionState.open && tourOpen) {
+    if (hasActiveSystemModalForTour && tourOpen) {
       setTourOpen(false);
     }
-  }, [evictionState.open, tourOpen]);
+  }, [hasActiveSystemModalForTour, tourOpen]);
 
   const restoreTourFocus = React.useCallback(() => {
     const target = tourReturnFocusRef.current;
     tourReturnFocusRef.current = null;
     if (target && typeof window !== "undefined") {
       window.requestAnimationFrame(() => {
-        target.focus();
+        if (target.isConnected && typeof target.focus === "function") {
+          target.focus();
+        }
       });
     }
   }, []);
@@ -2130,19 +2166,21 @@ export function StudioWorkspace() {
     setProvidersSheetOpen(true);
   }, [onboardingTourState, authUser]);
 
-  const handleQuickCreateBranchFromTour = React.useCallback(() => {
+  const handleQuickCreateBranchFromTour = React.useCallback(async () => {
     const next = resolveNextTourStatus(
       onboardingTourState,
       "complete",
       new Date().toISOString(),
     );
     setTourOpen(false);
-    setOnboardingTourState(next);
+    tourReturnFocusRef.current = null;
     if (authUser) {
       writeLocalTourState(authUser.id, next);
     }
-    tourReturnFocusRef.current = null;
-    void handleCreateBranchFromMain();
+    const branched = await handleCreateBranchFromMain({ overrideTourState: next });
+    if (!branched) {
+      setOnboardingTourState(next);
+    }
   }, [onboardingTourState, authUser, handleCreateBranchFromMain]);
 
   if (booting) {
@@ -2498,7 +2536,7 @@ export function StudioWorkspace() {
       />
 
       <MainUpdatePopupDialog
-        open={pendingPopupUpdates.length > 0 && !evictionState.open}
+        open={pendingPopupUpdates.length > 0 && !evictionState.open && !tourOpen}
         updates={pendingPopupUpdates}
         onSyncNow={() => void handleAckPopup("sync")}
         onViewMain={() => void handleAckPopup("main")}
@@ -2521,7 +2559,7 @@ export function StudioWorkspace() {
         onComplete={handleCompleteTour}
         onDismiss={handleDismissTour}
         onQuickOpenProviders={handleQuickOpenProvidersFromTour}
-        onQuickCreateBranch={handleQuickCreateBranchFromTour}
+        onQuickCreateBranch={() => void handleQuickCreateBranchFromTour()}
       />
     </div>
   );

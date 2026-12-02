@@ -5,10 +5,13 @@ import {
   TOUR_CHAPTERS,
   createDefaultOnboardingTourState,
   getTourChapterProgress,
+  isTourStateAhead,
   mergeTourStates,
   normalizeOnboardingTourState,
+  readLocalTourState,
   resolveNextTourStatus,
   shouldAutoStartOnboardingTour,
+  writeLocalTourState,
 } from "@/lib/onboarding-tour";
 import {
   clampSpotlightRect,
@@ -28,6 +31,26 @@ describe("onboarding-tour catalog & state machine", () => {
 
     const ids = new Set(ONBOARDING_TOUR_STEPS.map((s) => s.id));
     expect(ids.size).toBe(13);
+
+    const expectedTargetIds = [
+      "topbar-providers",
+      "topbar-skills",
+      "topbar-reset",
+      "stage1-inputs",
+      "stage1-actions",
+      "stage2-bridge",
+      "stage2-header",
+      "comparison-panel",
+      "topbar-branch",
+      "topbar-notifications",
+      "topbar-prefs-governance",
+      "topbar-tour",
+    ];
+    const actualTargetIds = ONBOARDING_TOUR_STEPS.map((s) => s.targetTourId).filter(
+      (id): id is string => Boolean(id),
+    );
+    expect(actualTargetIds).toEqual(expectedTargetIds);
+    expect(new Set(actualTargetIds).size).toBe(12);
 
     const chapterIds = new Set(TOUR_CHAPTERS.map((c) => c.id));
     for (const step of ONBOARDING_TOUR_STEPS) {
@@ -151,6 +174,92 @@ describe("onboarding-tour catalog & state machine", () => {
     };
     expect(mergeTourStates(localCompleted, higherLocal)).toEqual(higherLocal);
     expect(normalizeOnboardingTourState(null)).toEqual(serverPending);
+
+    // Malformed fields normalize cleanly
+    expect(
+      normalizeOnboardingTourState({
+        version: 0,
+        status: "bogus" as never,
+        updatedAt: 999 as never,
+      }),
+    ).toEqual(serverPending);
+    expect(
+      normalizeOnboardingTourState({
+        version: -2,
+        status: "completed",
+        updatedAt: "2026-12-02T04:00:00.000Z",
+      }),
+    ).toEqual({
+      version: ONBOARDING_TOUR_VERSION,
+      status: "completed",
+      updatedAt: "2026-12-02T04:00:00.000Z",
+    });
+    expect(
+      normalizeOnboardingTourState({
+        version: 1.5,
+        status: "dismissed",
+        updatedAt: null,
+      }),
+    ).toEqual({
+      version: ONBOARDING_TOUR_VERSION,
+      status: "dismissed",
+      updatedAt: null,
+    });
+
+    // Same status prefers newer timestamp & isTourStateAhead detects strict advance
+    const earlierDismissed = {
+      version: ONBOARDING_TOUR_VERSION,
+      status: "dismissed" as const,
+      updatedAt: "2026-12-02T04:00:00.000Z",
+    };
+    const laterDismissed = {
+      version: ONBOARDING_TOUR_VERSION,
+      status: "dismissed" as const,
+      updatedAt: "2026-12-02T05:00:00.000Z",
+    };
+    expect(mergeTourStates(earlierDismissed, laterDismissed)).toEqual(laterDismissed);
+    expect(isTourStateAhead(laterDismissed, earlierDismissed)).toBe(true);
+    expect(isTourStateAhead(earlierDismissed, laterDismissed)).toBe(false);
+    expect(isTourStateAhead(localCompleted, laterDismissed)).toBe(true);
+    expect(isTourStateAhead(higherLocal, localCompleted)).toBe(true);
+    expect(isTourStateAhead(serverPending, serverPending)).toBe(false);
+  });
+
+  it("handles SSR localStorage absence safely and computes contextual tips accurately", () => {
+    expect(readLocalTourState("user-1")).toBeNull();
+    expect(() =>
+      writeLocalTourState("user-1", createDefaultOnboardingTourState()),
+    ).not.toThrow();
+
+    const byId = new Map(ONBOARDING_TOUR_STEPS.map((s) => [s.id, s]));
+    const readyCtx = {
+      readyProviderCount: 2,
+      totalProviderCount: 6,
+      isMainBranch: false,
+      activeBranch: "work/alice",
+      skillCount: 4,
+      hasStage1Result: true,
+    };
+    const mainEmptyCtx = {
+      readyProviderCount: 0,
+      totalProviderCount: 6,
+      isMainBranch: true,
+      activeBranch: "main",
+      skillCount: 4,
+      hasStage1Result: false,
+    };
+
+    expect(byId.get("welcome")?.getContextualTip?.(readyCtx)?.tone).toBe("info");
+    expect(byId.get("welcome")?.getContextualTip?.(mainEmptyCtx)?.tone).toBe("warning");
+    expect(byId.get("providers")?.getContextualTip?.(readyCtx)?.tone).toBe("success");
+    expect(byId.get("providers")?.getContextualTip?.(mainEmptyCtx)?.tone).toBe("warning");
+    expect(byId.get("skills")?.getContextualTip?.(readyCtx)?.text).toContain("4");
+    expect(byId.get("reset-default")?.getContextualTip?.(readyCtx)).toBeNull();
+    expect(byId.get("reset-default")?.getContextualTip?.(mainEmptyCtx)?.tone).toBe("info");
+    expect(byId.get("stage2-bridge")?.getContextualTip?.(readyCtx)?.tone).toBe("success");
+    expect(byId.get("stage2-bridge")?.getContextualTip?.(mainEmptyCtx)?.tone).toBe("info");
+    expect(byId.get("git-branch")?.getContextualTip?.(readyCtx)).toBeNull();
+    expect(byId.get("git-branch")?.getContextualTip?.(mainEmptyCtx)?.tone).toBe("warning");
   });
 
   it("computes accurate chapter progress across steps", () => {
@@ -200,6 +309,18 @@ describe("tour-positioning engine", () => {
       viewport,
     );
     expect(offscreen).toBeNull();
+
+    const zeroWidth = clampSpotlightRect(
+      { top: 120, left: 120, width: 0, height: 40 },
+      viewport,
+    );
+    expect(zeroWidth).toBeNull();
+
+    const zeroHeight = clampSpotlightRect(
+      { top: 120, left: 120, width: 100, height: 0 },
+      viewport,
+    );
+    expect(zeroHeight).toBeNull();
   });
 
   it("places popover without overlapping spotlight and clamps inside viewport margins", () => {

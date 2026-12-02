@@ -579,6 +579,56 @@ describe("workspace-sync and app-container", () => {
         status: "completed",
         updatedAt: completedAt,
       });
+
+      // Saving onboardingTour directly while on protected main branch must succeed without PROTECTED_BRANCH
+      const mainDismissedAt = "2026-12-02T04:10:00.000Z";
+      const savedOnMain = container.workspace.saveWorkspaceState({
+        userId: login.user.id,
+        sessionId: login.session.id,
+        expectedRevision: reboot.workspaceState.revision,
+        state: {
+          ...reboot.workspaceState,
+          onboardingTour: {
+            version: 1,
+            status: "dismissed",
+            updatedAt: mainDismissedAt,
+          },
+        },
+        branchSnapshot: undefined,
+        branchRuntimeState: switched.branchView.runtimeState,
+      });
+      expect(savedOnMain.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "dismissed",
+        updatedAt: mainDismissedAt,
+      });
+
+      // Malformed onboardingTour payload is safely normalized on save & bootstrap
+      const savedMalformed = container.workspace.saveWorkspaceState({
+        userId: login.user.id,
+        sessionId: login.session.id,
+        expectedRevision: savedOnMain.workspaceState.revision,
+        state: {
+          ...savedOnMain.workspaceState,
+          onboardingTour: {
+            version: -1,
+            status: "unknown" as never,
+            updatedAt: 123 as never,
+          },
+        },
+      });
+      expect(savedMalformed.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "pending",
+        updatedAt: null,
+      });
+
+      const afterMalformedBoot = container.workspace.getBootstrapPayload(login.user.id);
+      expect(afterMalformedBoot.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "pending",
+        updatedAt: null,
+      });
     } finally {
       container.close();
     }

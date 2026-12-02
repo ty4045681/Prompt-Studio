@@ -102,7 +102,7 @@ flowchart LR
 | 常量名 | 所属模块 | 固定取值 | 作用说明 |
 |---|---|---|---|
 | `ONBOARDING_TOUR_VERSION` | `workspace-sync/domain/models.ts` | `1` | 当前引导内容版本；将来大改版递增该版本可对既有用户重新触发自动引导 |
-| `DEFAULT_STICKY_HEADER_HEIGHT` | `tour-positioning.ts` / `onboarding-tour-overlay.tsx` | `56`（像素） | 与顶栏 `h-14` 一致，用于主工作区聚光灯顶部裁剪避让与自动滚动上边距保留 |
+| `DEFAULT_STICKY_HEADER_HEIGHT` | `tour-positioning.ts`（`onboarding-tour-overlay.tsx` 复用其作为回退默认值） | `56`（像素） | 运行时优先动态测量 `<header>` 实际高度以适配 4 档字号；无法读取时回退为 `56px` |
 | `VIEWPORT_MARGIN` | `tour-positioning.ts` | `16`（像素） | 浮层卡片距离浏览器四条视口边界的最小安全留白 |
 | `POPOVER_GAP` | `tour-positioning.ts` | `14`（像素） | 浮层卡片与聚光灯高亮区域边缘之间的间距 |
 | `CLEARANCE_PADDING` | `tour-positioning.ts` | `8`（像素） | 判定浮层卡片与聚光灯区域是否重叠时额外预留的冲突缓冲像素 |
@@ -141,7 +141,7 @@ stateDiagram-v2
 
 首次登录后的自动触发由工作台宿主里的 `shouldAutoStartOnboardingTour` 门控函数统一把关。只有当 `booting === false`、`authUser` 存在、引导处于 `pending`（或旧版本）、当前没有高优先级阻断弹窗，且本次页面生命周期尚未自动触发过（`tourAutoTriggeredRef` 为 `false`）时，才会自动打开引导。
 
-高优先级阻断集合包含 7 类界面状态：同一账号在其他设备登录引起的互斥弹窗（`evictionState.open`）、离线期间主干更新汇总弹窗（`pendingPopupUpdates.length > 0`）、合并冲突解决弹窗（`conflictContext`）、以及 Skill 库 / 模型与 Key / Git 协作 / 权限管理四个侧边抽屉。当用户在离线主干更新弹窗上点击「稍后处理」或关闭抽屉使阻断解除时，若仍满足 `pending` 与未自动触发条件，工作台随后自动打开引导。
+高优先级阻断集合包含 7 类界面状态：同一账号在其他设备登录引起的互斥弹窗（`evictionState.open`）、离线期间主干更新汇总弹窗（`pendingPopupUpdates.length > 0`）、合并冲突解决弹窗（`conflictContext`）、以及 Skill 库 / 模型与 Key / Git 协作 / 权限管理四个侧边抽屉。当用户在离线主干更新弹窗上点击「稍后处理」或关闭抽屉使阻断解除时，若仍满足 `pending` 与未自动触发条件，工作台随后自动打开引导；反之，若引导开启期间任一互斥弹窗或抽屉被打开，引导立即关闭让位，且 `MainUpdatePopupDialog` 在引导开启期间延后展示，避免 Radix 模态层与引导浮层并存。
 
 双端写入与切分支保持的交互顺序如下（*图 3*）：
 
@@ -160,7 +160,7 @@ sequenceDiagram
   Studio->>Outbox: "GET /api/workspace/bootstrap"
   Outbox-->>Studio: "返回 workspaceState.onboardingTour (pending, v1)"
   Studio->>Storage: "读取 car_rec_onboarding_tour_v1:<userId>"
-  Studio->>Studio: "mergeTourStates 合并，确认无阻塞弹窗后开启浮层"
+  Studio->>Studio: "mergeTourStates 合并，双向同步本地镜像与补传落后服务端"
   Studio->>Overlay: "open=true, stepIndex=0"
 
   User->>Overlay: "点击 下一步 到达第 5 步 (stage1-inputs)"
@@ -180,7 +180,7 @@ sequenceDiagram
   Studio->>Studio: "shouldAutoStartOnboardingTour 返回 false，不再自动弹出"
 ```
 
-值得说明的是，在只读 `main` 分支上点击完成引导时，`buildCurrentSyncPayload` 会将 `branchSnapshot` 设为 `undefined`，服务端 `WorkspaceService.saveWorkspaceState` 仅跳过分支草稿写入并正常更新用户全局 `user_workspace_states.state_json`，因此不会触发 `PROTECTED_BRANCH` 报错。
+值得说明的是，在只读 `main` 分支上点击完成引导时，`buildCurrentSyncPayload` 会将 `branchSnapshot` 设为 `undefined`，服务端 `WorkspaceService.saveWorkspaceState` 传入 `VcsService.saveBranchDraftInTx` 后会跳过资产快照写入与 `PROTECTED_BRANCH` 保护校验（仅保留运行态草稿写入）并正常更新用户全局 `user_workspace_states.state_json`，因此不会触发错误。此外，水合阶段若合并结果为远端领先，会立即刷新本地 `localStorage`；若合并结果为本地领先服务端（例如此前离线完成过引导），在水合守卫解除后会主动补发一次 `flushNow` 同步至服务端。
 
 ---
 
@@ -216,16 +216,16 @@ sequenceDiagram
 
 浮层展示需要同时处理三类容易出错的视口边界场景：粘性顶栏（`56px`）遮挡主区顶部、大容器无法在上下左右留出足够弹窗空间，以及平滑滚动尚未结束导致初始测量框偏位。定位引擎与浮层配合通过以下机制解决：
 
-- **粘性顶栏区分裁剪**：`clampSpotlightRect` 对普通区域目标（`isStickyHeaderTarget === false`）强制把高亮框上边界裁剪在 `stickyHeaderHeight + 4`（即 `60px`）以下，防止遮罩镂空穿透到固定顶栏背后；对顶栏自身按钮（`isStickyHeaderTarget === true`）则允许上边界放宽至 `4px`，保证顶栏按钮完整亮出。顶栏锚点内边距 `5px`、圆角 `10px`，主区锚点内边距 `8px`、圆角 `14px`；当目标完全滑出可视区（裁剪后宽或高 `<= 8px`）时隐藏高亮框并回退居中显示卡片。
-- **自动滚动与延迟稳定重算**：切换到非顶栏锚点时，若元素未完整落在 `[stickyHeaderHeight + 20, viewportHeight - 24]` 安全区内，`computeScrollTopForTarget` 计算使其停在顶栏下方 `24px` 处的目标滚动位置，按系统 `prefers-reduced-motion` 偏好决定使用 `smooth` 或 `auto` 滚动，并在 `380ms` 后再触发一次坐标重算以消除平滑滚动尾帧误差。
+- **粘性顶栏区分裁剪**：`clampSpotlightRect` 首先过滤宽或高 `<= 0` 的隐藏节点，随后对普通区域目标（`isStickyHeaderTarget === false`）强制把高亮框上边界裁剪在动态测量的顶栏高度（`stickyHeaderHeight + 4`）以下，防止遮罩镂空穿透到固定顶栏背后；对顶栏自身按钮（`isStickyHeaderTarget === true`）则允许上边界放宽至 `4px`，保证顶栏按钮完整亮出。顶栏锚点内边距 `5px`、圆角 `10px`，主区锚点内边距 `8px`、圆角 `14px`；当目标完全滑出可视区（裁剪后宽或高 `<= 8px`）时隐藏高亮框并回退居中显示卡片。
+- **自动滚动与延迟稳定重算**：切换到非顶栏锚点时，若元素未完整落在 `[stickyHeaderHeight + 20, viewportHeight - 24]` 安全区内，`computeScrollTopForTarget` 计算使其停在顶栏下方 `24px` 处的目标滚动位置，按系统 `prefers-reduced-motion` 偏好决定使用 `smooth` 或 `auto` 滚动，并在 `380ms` 后再触发一次坐标重算以消除平滑滚动尾帧误差；在顶栏或欢迎步也会更新最近滚动步骤记录，保证退回主区步骤时能再次触发对齐滚动。
 - **四向避让与停靠降级**：`computeTourPopoverPosition` 按去重后的 `[preferredPlacement, "bottom", "top", "right", "left"]` 顺序尝试放置浮层，对齐目标中心并裁剪到距视口边缘至少 `16px`，要求与聚光灯区域保持至少 `8px` 净距（零重叠）。当 `stage1-inputs` 或 `comparison-panel` 等大区块占满屏幕导致四个方向均无空位时，降级为停靠模式（`isDockedFallback = true`）：宽屏（`>= 640px`）固定停靠在右下角，窄屏（`< 640px`）固定停靠在底部水平居中位置。
-- **异步挂载重试与尺寸监听**：调用 `onPrepareStep` 展开折叠面板时，目标 DOM 节点可能尚未在当前帧渲染，浮层组件以 `requestAnimationFrame` 最多重试 `12` 帧；同时通过 `window.scroll`（捕获阶段）、`window.resize` 以及针对目标元素与卡片容器的 `ResizeObserver` 持续同步坐标。
+- **异步挂载重试与尺寸监听**：调用 `onPrepareStep` 展开折叠面板时，目标 DOM 节点可能尚未在当前帧渲染，浮层组件使用 `useLayoutEffect` 在绘制前完成首帧定位（测量完成前暂隐卡片避免左上角闪烁），未命中时以 `requestAnimationFrame` 最多重试 `12` 帧；同时通过 `window.scroll`（捕获阶段且忽略浮层卡片自身内部滚动）、`window.resize` 以及针对目标元素与卡片容器的 `ResizeObserver` 持续同步坐标。
 
 ### 6.2 键盘交互、焦点管理与显示适配
 
 - **弹窗语义与语音播报**：浮层根卡片声明 `role="dialog"`、`aria-modal="true"`、标题与描述关联 ID，并通过 `aria-live="polite"` 的屏幕阅读器隐藏区在切步时播报当前步数与标题。
-- **键盘导航与焦点陷阱**：支持 `Escape` 随时关闭退出、`ArrowRight` / `ArrowLeft` 前进与后退（焦点位于 `INPUT` 或 `TEXTAREA` 内时自动让渡，避免干扰输入），以及 `Tab` / `Shift+Tab` 在浮层内部可聚焦元素间循环锁定；点击遮罩暗区会把焦点拉回浮层卡片，避免误点穿透底层按钮。退出或完成引导后通过 `requestAnimationFrame` 将焦点归还给打开引导前的触发元素；若用户点击第 13 步检查清单的「去配置模型与Key」或「基于 main 新建开发分支」，则显式放弃回退焦点以便新抽屉或新分支接管焦点。
-- **字号与明暗主题兼容**：浮层卡片采用 `flex max-h-[calc(100vh-2rem)] flex-col overflow-hidden` 三段式结构（固定顶栏进度条、中部 `overflow-y-auto` 滚动正文、固定底部操作栏），在 `xl` 特大字号或小屏高度下只滚动中间正文，底部「跳过引导」「上一步」「下一步 / 完成并开始使用」按钮不会被推到视口之外；遮罩与提示条均使用语义化 CSS 变量与 `dark:` 变体适配深色模式。
+- **键盘导航与焦点陷阱**：支持 `Escape` 随时关闭退出、`ArrowRight` / `ArrowLeft` 前进与后退（焦点位于 `INPUT`/`TEXTAREA` 内或带有 `Alt`/`Ctrl`/`Meta` 修饰键时自动让渡，避免干扰输入或浏览器快捷键），以及 `Tab` / `Shift+Tab` 在浮层内部可聚焦元素间循环锁定（含焦点初始位于卡片容器本身时反向 `Shift+Tab` 收拢至末尾按钮）；点击遮罩暗区会把焦点拉回浮层卡片，避免误点穿透底层按钮。退出或完成引导后通过 `requestAnimationFrame` 检查触发元素仍在文档中后归还焦点；若用户点击第 13 步检查清单的「去配置模型与Key」或「基于 main 新建开发分支」，则显式放弃回退焦点以便新抽屉或新分支接管焦点。
+- **字号与明暗主题兼容**：浮层卡片采用 `flex max-h-[calc(100vh-32px)] flex-col overflow-hidden` 三段式结构（固定顶栏进度条、中部 `overflow-y-auto` 滚动正文、固定底部操作栏），在 `大号` 字号或小屏高度下只滚动中间正文，底部「跳过引导」「上一步」「下一步 / 完成并开始使用」按钮不会被推到视口之外；遮罩与提示条均使用语义化 CSS 变量与 `dark:` 变体适配深色模式。
 
 ---
 
@@ -259,8 +259,8 @@ sequenceDiagram
 
 ### 9.1 自动化测试覆盖
 
-- **核心纯逻辑与定位单元测试（[onboarding-tour.test.ts](file:///home/ubuntu/car-rec-prompt-studio/tests/onboarding-tour.test.ts)，9 个用例）**：校验 4 章节 13 步结构完整性与锚点覆盖；验证 `shouldAutoStartOnboardingTour` 对 `pending`/`completed`/`dismissed`/版本升级/阻塞弹窗/单会话防重放的判定；验证 `resolveNextTourStatus` 不会在重看按 `Esc` 退出时将已完成状态降级为 `dismissed`；验证 `mergeTourStates` 按版本与状态优先级合并；验证 `clampSpotlightRect` 对粘性顶栏与主区裁剪差异、`computeTourPopoverPosition` 四向避让与桌面/移动端停靠降级以及 `computeScrollTopForTarget` 滚动边界。
-- **服务端归一化与跨分支持久化测试（[workspace-sync.test.ts](file:///home/ubuntu/car-rec-prompt-studio/tests/workspace-sync.test.ts)）**：构造不含 `onboardingTour` 字段的历史 `user_workspace_states.state_json` 记录验证向后兼容归一化与 `uiPreferences` 键结构不受污染；验证 `saveWorkspaceState` 保存完成态后跨 `switchBranch("main")` 与重新引导仍保持完成状态。
+- **核心纯逻辑与定位单元测试（[onboarding-tour.test.ts](file:///home/ubuntu/car-rec-prompt-studio/tests/onboarding-tour.test.ts)，10 个用例）**：校验 4 章节 13 步结构完整性与 12 处唯一锚点集合；验证 `shouldAutoStartOnboardingTour` 对 `pending`/`completed`/`dismissed`/版本升级/阻塞弹窗/单会话防重放的判定；验证 `resolveNextTourStatus` 不会在重看按 `Esc` 退出时将已完成状态降级为 `dismissed`；验证 `normalizeOnboardingTourState` 对非法字段回退、`mergeTourStates` 与 `isTourStateAhead` 状态/时间戳比较、`getContextualTip` 动态分支及 SSR 环境 `localStorage` 容错；验证 `clampSpotlightRect` 对粘性顶栏裁剪与零宽高节点过滤、`computeTourPopoverPosition` 四向避让与桌面/移动端停靠降级以及 `computeScrollTopForTarget` 滚动边界。
+- **服务端归一化与跨分支持久化测试（[workspace-sync.test.ts](file:///home/ubuntu/car-rec-prompt-studio/tests/workspace-sync.test.ts)）**：构造不含 `onboardingTour` 字段的历史 `user_workspace_states.state_json` 记录验证向后兼容归一化与 `uiPreferences` 键结构不受污染；验证 `saveWorkspaceState` 保存完成态后跨 `switchBranch("main")` 与重新引导仍保持完成状态，并验证直接停留在受保护 `main` 分支更新 `onboardingTour` 不触发 `PROTECTED_BRANCH` 以及损坏载荷保存时的服务端归一化。
 
 ### 9.2 浏览器端走查清单
 

@@ -32,7 +32,7 @@ export interface ComputedPopoverLayout {
   isDockedFallback: boolean;
 }
 
-const DEFAULT_STICKY_HEADER_HEIGHT = 56;
+export const DEFAULT_STICKY_HEADER_HEIGHT = 56;
 const VIEWPORT_MARGIN = 16;
 const POPOVER_GAP = 14;
 const CLEARANCE_PADDING = 8;
@@ -65,6 +65,10 @@ export function clampSpotlightRect(
     radius?: number;
   },
 ): SpotlightFrame | null {
+  if (rawRect.width <= 0 || rawRect.height <= 0) {
+    return null;
+  }
+
   const padding = options?.padding ?? 6;
   const stickyHeaderHeight = options?.stickyHeaderHeight ?? DEFAULT_STICKY_HEADER_HEIGHT;
   const isStickyHeaderTarget = Boolean(options?.isStickyHeaderTarget);

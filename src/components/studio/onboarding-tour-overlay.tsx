@@ -28,6 +28,7 @@ import {
   type TourStepDefinition,
 } from "@/lib/onboarding-tour";
 import {
+  DEFAULT_STICKY_HEADER_HEIGHT,
   clampSpotlightRect,
   computeScrollTopForTarget,
   computeTourPopoverPosition,
@@ -48,7 +49,16 @@ export interface OnboardingTourOverlayProps {
   onQuickCreateBranch: () => void;
 }
 
-const STICKY_HEADER_HEIGHT = 56;
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
+function getStickyHeaderHeight(): number {
+  if (typeof document === "undefined") return DEFAULT_STICKY_HEADER_HEIGHT;
+  const header = document.querySelector<HTMLElement>("header");
+  if (!header) return DEFAULT_STICKY_HEADER_HEIGHT;
+  const h = Math.ceil(header.getBoundingClientRect().height);
+  return h > 0 ? h : DEFAULT_STICKY_HEADER_HEIGHT;
+}
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled]):not([tabindex="-1"])',
@@ -78,6 +88,7 @@ export function OnboardingTourOverlay({
   onQuickCreateBranch,
 }: OnboardingTourOverlayProps) {
   const [mounted, setMounted] = React.useState(false);
+  const [layoutReady, setLayoutReady] = React.useState(false);
   const [directoryOpen, setDirectoryOpen] = React.useState(false);
   const [spotlight, setSpotlight] = React.useState<SpotlightFrame | null>(null);
   const [popoverLayout, setPopoverLayout] = React.useState<ComputedPopoverLayout>({
@@ -116,6 +127,7 @@ export function OnboardingTourOverlay({
 
   React.useEffect(() => {
     if (!open) {
+      setLayoutReady(false);
       setDirectoryOpen(false);
       lastScrolledStepIdRef.current = null;
     }
@@ -136,8 +148,8 @@ export function OnboardingTourOverlay({
     return () => window.cancelAnimationFrame(raf);
   }, [open, mounted]);
 
-  // Measure target anchor & update spotlight + popover coordinates
-  React.useEffect(() => {
+  // Measure target anchor & update spotlight + popover coordinates before paint
+  useIsomorphicLayoutEffect(() => {
     if (!open || !mounted) return;
 
     let cancelled = false;
@@ -158,6 +170,7 @@ export function OnboardingTourOverlay({
         width: window.innerWidth,
         height: window.innerHeight,
       };
+      const stickyHeaderHeight = getStickyHeaderHeight();
       const cardEl = cardRef.current;
       const fallbackWidth = Math.min(isWideCard ? 540 : 420, Math.max(280, viewport.width - 32));
       const popoverSize = cardEl
@@ -178,6 +191,7 @@ export function OnboardingTourOverlay({
           setPopoverLayout(
             computeTourPopoverPosition(null, popoverSize, viewport, "center"),
           );
+          setLayoutReady(true);
         }
         return;
       }
@@ -197,30 +211,34 @@ export function OnboardingTourOverlay({
 
       if (targetEl) {
         const rawRect = targetEl.getBoundingClientRect();
-        if (!step.isStickyHeaderTarget && lastScrolledStepIdRef.current !== step.id) {
+        if (step.isStickyHeaderTarget) {
           lastScrolledStepIdRef.current = step.id;
-          const scrollTop = computeScrollTopForTarget(
-            rawRect,
-            window.scrollY,
-            viewport.height,
-            STICKY_HEADER_HEIGHT,
-          );
-          if (scrollTop !== null) {
-            const prefersReducedMotion =
-              typeof window.matchMedia === "function" &&
-              window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-            window.scrollTo({
-              top: scrollTop,
-              behavior: prefersReducedMotion ? "auto" : "smooth",
-            });
-            if (scrollSettleTimer !== null) window.clearTimeout(scrollSettleTimer);
-            scrollSettleTimer = window.setTimeout(scheduleMeasure, 380);
+        } else if (lastScrolledStepIdRef.current !== step.id) {
+          lastScrolledStepIdRef.current = step.id;
+          if (rawRect.width > 0 && rawRect.height > 0) {
+            const scrollTop = computeScrollTopForTarget(
+              rawRect,
+              window.scrollY,
+              viewport.height,
+              stickyHeaderHeight,
+            );
+            if (scrollTop !== null) {
+              const prefersReducedMotion =
+                typeof window.matchMedia === "function" &&
+                window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+              window.scrollTo({
+                top: scrollTop,
+                behavior: prefersReducedMotion ? "auto" : "smooth",
+              });
+              if (scrollSettleTimer !== null) window.clearTimeout(scrollSettleTimer);
+              scrollSettleTimer = window.setTimeout(scheduleMeasure, 380);
+            }
           }
         }
 
         const nextSpotlight = clampSpotlightRect(rawRect, viewport, {
           padding: step.isStickyHeaderTarget ? 5 : 8,
-          stickyHeaderHeight: STICKY_HEADER_HEIGHT,
+          stickyHeaderHeight,
           isStickyHeaderTarget: Boolean(step.isStickyHeaderTarget),
           radius: step.isStickyHeaderTarget ? 10 : 14,
         });
@@ -233,17 +251,27 @@ export function OnboardingTourOverlay({
             step.preferredPlacement,
           ),
         );
+        setLayoutReady(true);
       } else {
+        lastScrolledStepIdRef.current = step.id;
         setSpotlight(null);
         setPopoverLayout(
           computeTourPopoverPosition(null, popoverSize, viewport, "center"),
         );
+        setLayoutReady(true);
       }
     };
 
     const scheduleMeasure = () => {
       if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
       rafHandle = window.requestAnimationFrame(measureAndLayout);
+    };
+
+    const handleScroll = (e: Event) => {
+      if (e.target instanceof Node && cardRef.current?.contains(e.target)) {
+        return;
+      }
+      scheduleMeasure();
     };
 
     measureAndLayout();
@@ -253,7 +281,7 @@ export function OnboardingTourOverlay({
       resizeObserver.observe(cardRef.current);
     }
 
-    window.addEventListener("scroll", scheduleMeasure, { capture: true, passive: true });
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     window.addEventListener("resize", scheduleMeasure, { passive: true });
 
     return () => {
@@ -261,7 +289,7 @@ export function OnboardingTourOverlay({
       if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
       if (scrollSettleTimer !== null) window.clearTimeout(scrollSettleTimer);
       resizeObserver?.disconnect();
-      window.removeEventListener("scroll", scheduleMeasure, { capture: true });
+      window.removeEventListener("scroll", handleScroll, { capture: true });
       window.removeEventListener("resize", scheduleMeasure);
     };
   }, [open, mounted, step, isWideCard, directoryOpen]);
@@ -279,6 +307,7 @@ export function OnboardingTourOverlay({
       }
 
       if (e.key === "ArrowRight") {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA") return;
         if (!isLastStep) {
@@ -289,6 +318,7 @@ export function OnboardingTourOverlay({
       }
 
       if (e.key === "ArrowLeft") {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA") return;
         if (!isFirstStep) {
@@ -311,10 +341,10 @@ export function OnboardingTourOverlay({
 
         if (!cardRef.current?.contains(active)) {
           e.preventDefault();
-          first.focus();
+          (e.shiftKey ? last : first).focus();
           return;
         }
-        if (e.shiftKey && active === first) {
+        if (e.shiftKey && (active === first || active === cardRef.current)) {
           e.preventDefault();
           last.focus();
         } else if (!e.shiftKey && active === last) {
@@ -339,7 +369,7 @@ export function OnboardingTourOverlay({
   if (!open || !mounted) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[60]" aria-hidden={false}>
+    <div className="pointer-events-auto fixed inset-0 z-[60]" aria-hidden={false}>
       {/* Live region for screen readers */}
       <div className="sr-only" aria-live="polite">
         {`新手引导第 ${clampedIndex + 1} 步（共 ${ONBOARDING_TOUR_STEPS.length} 步）：${step.title}`}
@@ -405,10 +435,11 @@ export function OnboardingTourOverlay({
           left: popoverLayout.left,
         }}
         className={cn(
-          "fixed z-[61] flex max-h-[calc(100vh-2rem)] flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl focus:outline-none",
+          "fixed z-[61] flex max-h-[calc(100vh-32px)] flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl focus:outline-none",
+          !layoutReady && "invisible",
           isWideCard
-            ? "w-[min(540px,calc(100vw-2rem))]"
-            : "w-[min(420px,calc(100vw-2rem))]",
+            ? "w-[min(540px,calc(100vw-32px))]"
+            : "w-[min(420px,calc(100vw-32px))]",
         )}
       >
         {/* Fixed Header */}
@@ -705,7 +736,7 @@ export function OnboardingTourOverlay({
 
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
-                <span>③ 推荐首测：运行默认样例 Stage 1 → 跑 Stage 2 → 保存对比</span>
+                <span>③ 推荐首测：运行默认样例 Stage 1 → 跑 Stage 2 → 保存到对比集</span>
               </div>
             </div>
           )}

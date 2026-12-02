@@ -203,7 +203,7 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
       "Stage 2 负责生成真正呈现在车机屏幕上的推荐标题、话术与按钮文案。你可以一边调 Prompt，一边让多个大模型同时作答。",
     highlights: [
       "想公平对比不同模型时，打开「锁定入参」开关——它会把上下文冻住，防止误改变量影响评测。",
-      "切换到「多模型并行」可一次勾选多个模型同时开跑，下方能实时预览车机卡片效果并一键「保存对比」。",
+      "切换到「多模型并行」可一次勾选多个模型同时开跑，下方能实时预览车机卡片效果并一键「保存到对比集」。",
     ],
     targetTourId: "stage2-header",
     preferredPlacement: "bottom",
@@ -213,7 +213,7 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
     chapter: "pipeline",
     title: "多模型横向对比：沉淀评测结论",
     summary:
-      "每次点「保存对比」，系统会自动把「同一套输入」下跑出的不同模型结果归到同一组里，方便你横向打分、筛选和导出汇报。",
+      "每次点「保存到对比集」，系统会自动把「同一套输入」下跑出的不同模型结果归到同一组里，方便你横向打分、筛选和导出汇报。",
     highlights: [
       "支持按「我的对比 / 当前分支 / 全部团队」切换视角，也能随时重命名对比组标题。",
       "提供「表格对照」和「并排卡片」两种视图，还支持一键导出 CSV 或 JSON 文件。",
@@ -263,7 +263,7 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
     summary:
       "这里集中了你的个人界面偏好和团队角色权限，让不同屏幕、不同角色的成员都能舒适高效地协作。",
     highlights: [
-      "支持 4 档字号（小 / 中 / 大 / 特大）与浅色/深色主题切换，偏好会自动跟随账号同步。",
+      "支持 4 档字号（紧凑 / 标准 / 舒适 / 大号）与浅色 / 深色 / 跟随系统主题切换，偏好会自动跟随账号同步。",
       "盾牌按钮展示当前角色（「分支编辑」或「主干维护」），需要合入主干权限时可在里面一键提交申请。",
     ],
     targetTourId: "topbar-prefs-governance",
@@ -278,7 +278,7 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
       "恭喜你完成全工作台导览！以后任何时候想再看一遍，或者想直接跳到某一节复习，都可以随时点击右上角的「新手引导」按钮。",
     highlights: [
       "下方为你整理了实时的「上手前 3 步检查清单」，缺哪步可直接一键跳转处理。",
-      "建议先用内置样例完整跑通一次 Stage 1 → Stage 2 → 保存对比，体验最直观。",
+      "建议先用内置样例完整跑通一次 Stage 1 → Stage 2 → 保存到对比集，体验最直观。",
     ],
     targetTourId: "topbar-tour",
     preferredPlacement: "bottom",
@@ -344,6 +344,32 @@ export function mergeTourStates(
   }
 
   return normalizedLocal.updatedAt ? normalizedLocal : normalizedServer;
+}
+
+export function isTourStateAhead(
+  candidate: OnboardingTourState,
+  baseline: OnboardingTourState,
+): boolean {
+  const cand = normalizeOnboardingTourState(candidate);
+  const base = normalizeOnboardingTourState(baseline);
+
+  if (cand.version !== base.version) {
+    return cand.version > base.version;
+  }
+
+  const candRank = STATUS_RANK[cand.status];
+  const baseRank = STATUS_RANK[base.status];
+  if (candRank !== baseRank) {
+    return candRank > baseRank;
+  }
+
+  if (cand.updatedAt && !base.updatedAt) {
+    return true;
+  }
+  if (cand.updatedAt && base.updatedAt) {
+    return cand.updatedAt > base.updatedAt;
+  }
+  return false;
 }
 
 export function shouldAutoStartOnboardingTour(params: {
