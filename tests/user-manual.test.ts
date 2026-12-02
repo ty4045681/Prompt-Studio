@@ -229,4 +229,30 @@ describe("manual-markdown parser & search engine", () => {
       shouldClearSearch: false,
     });
   });
+
+  it("detects tip and warning blockquote tones when bold markers close before the colon", () => {
+    const doc = parseManualMarkdown(
+      [
+        "# 手册",
+        "",
+        "## Callouts",
+        "",
+        "> **提示**：先配置服务商 Key。",
+        "",
+        "> **提示：**也可以把冒号放进加粗里。",
+        "",
+        "> **注意**：不要在公开环境泄露密钥。",
+        "",
+        "> **注意：**确认当前工作分支。",
+        "",
+        "> 普通引用内容应保持默认样式。",
+      ].join("\n"),
+    );
+
+    const tones = (doc.sections[0]?.blocks ?? [])
+      .filter((b) => b.type === "blockquote")
+      .map((b) => (b.type === "blockquote" ? b.tone : null));
+
+    expect(tones).toEqual(["tip", "tip", "warning", "warning", "default"]);
+  });
 });

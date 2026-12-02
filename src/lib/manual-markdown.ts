@@ -305,10 +305,10 @@ function parseBlockquoteLine(line: string): string | null {
 
 function detectBlockquoteTone(rawLines: string[]): "default" | "tip" | "warning" {
   const firstNonEmpty = rawLines.find((line) => line.trim().length > 0)?.trim() ?? "";
-  if (/^(?:\*\*)?(?:提示|建议|小贴士|Tip)\s*[：:]/i.test(firstNonEmpty)) {
+  if (/^(?:\*\*)?(?:提示|建议|小贴士|Tip)(?:\*\*)?\s*[：:]/i.test(firstNonEmpty)) {
     return "tip";
   }
-  if (/^(?:\*\*)?(?:注意|警告|警示|Warning|Caution)\s*[：:]/i.test(firstNonEmpty)) {
+  if (/^(?:\*\*)?(?:注意|警告|警示|Warning|Caution)(?:\*\*)?\s*[：:]/i.test(firstNonEmpty)) {
     return "warning";
   }
   return "default";
