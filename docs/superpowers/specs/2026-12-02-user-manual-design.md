@@ -47,7 +47,8 @@ flowchart LR
 
   subgraph Guide["独立手册路由与阅读器层 (免登录)"]
     GuidePage["src/app/guide/page.tsx (服务端读取与解析)"]
-    GuideReader["src/components/manual/manual-reader.tsx (目录/检索/AST 渲染/导出 PDF)"]
+    GuideReader["src/components/manual/manual-reader.tsx (目录/检索/打印外框)"]
+    GuideRenderer["src/components/manual/manual-markdown-renderer.tsx (可替换正文渲染器)"]
     PrintCss["src/app/globals.css (@media print 样式规则)"]
   end
 
@@ -61,6 +62,7 @@ flowchart LR
   ManualMd --> GuidePage
   Parser --> GuidePage
   GuidePage --> GuideReader
+  GuideReader --> GuideRenderer
   PrintCss -. "控制打印分页与隐藏工具栏" .-> GuideReader
   Topics --> HelpPopover
   HelpPopover --> PanelMounts
@@ -73,7 +75,7 @@ flowchart LR
 
 - **文档内容层（`docs/user-manual.md`、`README.md`）**：`docs/user-manual.md` 采用标准 GitHub Flavored Markdown 编写 9 个核心章节，并在主章节及高频微帮助子小节上方使用独立行 `<a id="slug"></a>` 声明稳定英文锚点；该语法在代码托管平台直接预览时不可见且可正常页内跳转，同时便于解析器精确绑定标题锚点。根目录 `README.md` 提供项目简介、本地环境启动命令与使用手册直达链接。
 - **纯逻辑解析与注册层（[manual-markdown.ts](file:///home/ubuntu/car-rec-prompt-studio/src/lib/manual-markdown.ts)、[help-topics.ts](file:///home/ubuntu/car-rec-prompt-studio/src/lib/help-topics.ts)）**：两个模块均不依赖 DOM 与 React，可在 Node 环境下由 Vitest 直接执行测试。`manual-markdown.ts` 负责把 Markdown 文本解析为带章节树的 `ManualDocument` 抽象语法树，完成行内格式识别与链接协议白名单校验（仅允许 `#`、`/`、`https://`、`http://`），并提供关键词检索过滤纯函数；`help-topics.ts` 导出强类型的 `HELP_TOPICS` 注册表与 `getGuideHref(anchorId?)` 工具函数，集中托管 10 处微帮助的标题、2–3 句速查要点及目标锚点。
-- **独立手册路由与阅读器层（[page.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/app/guide/page.tsx)、[manual-reader.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/components/manual/manual-reader.tsx)、[globals.css](file:///home/ubuntu/car-rec-prompt-studio/src/app/globals.css)）**：`/guide` 为免登录 Next.js App Router 服务端组件页面，自动继承根布局 [layout.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/app/layout.tsx) 中的 `ThemeProvider` 与 `FontSizeProvider`。服务端读取 `docs/user-manual.md` 并完成解析，将结构化 `ManualDocument` 传给客户端组件 `ManualReader` 渲染；`ManualReader` 提供与工作台一致的 `h-14` 吸顶顶栏（返回工作台、实时搜索框、导出 PDF 打印按钮、字号切换与主题切换）、桌面端 `240px` 吸顶侧栏目录、移动端折叠目录、基于 `IntersectionObserver` 的滚动位置高亮（ScrollSpy）、标题悬浮复制锚点链接按钮与代码块一键复制按钮。`globals.css` 增加 `@media print` 样式规则以支持浏览器原生导出整洁的 PDF。
+- **独立手册路由与阅读器层（[page.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/app/guide/page.tsx)、[manual-reader.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/components/manual/manual-reader.tsx)、[manual-markdown-renderer.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/components/manual/manual-markdown-renderer.tsx)、[globals.css](file:///home/ubuntu/car-rec-prompt-studio/src/app/globals.css)）**：`/guide` 为免登录 Next.js App Router 服务端组件页面，自动继承根布局 [layout.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/app/layout.tsx) 中的 `ThemeProvider` 与 `FontSizeProvider`。服务端读取 `docs/user-manual.md` 并完成解析，将结构化 `ManualDocument` 传给客户端组件 `ManualReader`；`ManualReader` 负责与正文渲染引擎解耦的外框能力——与工作台一致的 `h-14` 吸顶顶栏（返回工作台、实时搜索框、导出 PDF 打印按钮、字号切换与主题切换）、桌面端 `240px` 吸顶侧栏目录、移动端折叠目录、基于 `IntersectionObserver` 的滚动位置高亮（ScrollSpy）以及标题悬浮复制锚点链接按钮；各章节正文与代码块一键复制等渲染逻辑独立拆出至 `ManualMarkdownRenderer`，使其同时接收 AST 块数组与章节原始 Markdown 文本 `rawMarkdown`，以便后续特性将自研解析渲染无缝切换为第三方 Markdown 组件（如 `react-markdown` + `remark-gfm`）时无需改动 `ManualReader` 外框、`docs/user-manual.md`、`HELP_TOPICS` 或业务面板。`globals.css` 增加 `@media print` 样式规则以支持浏览器原生导出整洁的 PDF。
 - **工作台入口与微帮助集成层**：
   - [contextual-help-popover.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/components/studio/contextual-help-popover.tsx)：封装统一的 `<ContextualHelpPopover topicId="..." />` 组件，渲染低视觉干扰的 `?` 图标触发按钮，点击后原地弹出 `w-80` 速查卡片，显式设置 `z-[55]`（高于 `Sheet` 和 `Dialog` 的 `z-50`，严格低于 `OnboardingTourOverlay` 的 `z-[60]`/`z-[61]`），并传入 `collisionPadding={16}` 防止在视口边缘或 `xl` 18px 字号下被裁剪。
   - [dropdown-menu.tsx](file:///home/ubuntu/car-rec-prompt-studio/src/components/ui/dropdown-menu.tsx)：补充导出 `DropdownMenuSeparator` 基础原语供顶栏帮助菜单分隔主操作与排查入口。
@@ -95,12 +97,14 @@ Markdown 解析产物与微帮助注册表采用如下强类型数据结构，�
 | 所属类型 | 字段名 | 类型与允许值 | 约束与语义说明 |
 |---|---|---|---|
 | `ManualDocument` | `title` | `string` | 手册一级标题文本（取首个 `#` 标题，缺失时回退为 `"车载推荐 Prompt Studio 使用手册"`） |
+| `ManualDocument` | `introRawMarkdown` | `string` | 导读区域去除显式锚点行后的原始 Markdown 文本，为后续切换第三方渲染组件保留输入接缝 |
 | `ManualDocument` | `introBlocks` | `ManualBlock[]` | 一级标题下方、首个 `##` 主章节之前的导读块列表 |
 | `ManualDocument` | `sections` | `ManualSection[]` | 按文档出现顺序排列的 `##` 级主章节列表 |
 | `ManualDocument` | `allAnchors` | `string[]` | 全文所有 `##` 与 `###` 章节的唯一锚点 ID 集合，供索引查找与单测断言 |
 | `ManualSection` | `id` | `string` | 章节锚点 ID，优先取紧邻标题上方的 `<a id="..."></a>`，缺失时回退生成去重 slug |
 | `ManualSection` | `level` | `2 \| 3` | 对应 Markdown 的 `##` 主章节或 `###` 子章节 |
 | `ManualSection` | `title` | `string` | 去除前缀 `#` 后的纯标题文本（供目录渲染与搜索匹配） |
+| `ManualSection` | `rawMarkdown` | `string` | 当前章节直属正文（不含标题行与显式 `<a id="..."></a>` 行）的原始 Markdown 片段，供后续切换第三方组件直接消费 |
 | `ManualSection` | `blocks` | `ManualBlock[]` | 当前章节直属的内容块列表（不含子章节内的块） |
 | `ManualSection` | `children` | `ManualSection[]` | 挂在当前 `##` 章节下的 `###` 子章节列表（`level === 3` 时恒为空数组） |
 | `ManualSection` | `plainText` | `string` | 提取自标题与直属内容块的纯文本拼接串，用于大小写不敏感的全文检索 |
@@ -273,7 +277,7 @@ stateDiagram-v2
 
 ## 7. 设计取舍与已知限制
 
-1. **采用自研轻量纯函数 Markdown 解析器而非引入第三方渲染库**：本仓库目前未安装 `react-markdown` 或 `remark`/`rehype` 生态包；选择编写约 250–350 行的 `manual-markdown.ts`，可延续 PR #2 的零新增外部依赖原则、免除 `dangerouslySetInnerHTML` 安全风险，并能在 Node 环境下对每条语法规则和锚点提取做直接单测。**工程代价**：仅支持本设计约定的一组 GFM 子集，若后续需要在手册中混排复杂嵌套表格、多级嵌套引用或自定义 HTML 卡片，需要同步扩展 `manual-markdown.ts` 解析器。
+1. **采用自研轻量纯函数 Markdown 解析器而非引入第三方渲染库（预留第三方替换接缝）**：本仓库目前未安装 `react-markdown` 或 `remark`/`rehype` 生态包；选择编写约 250–350 行的 `manual-markdown.ts`，可延续 PR #2 的零新增外部依赖原则、免除 `dangerouslySetInnerHTML` 安全风险，并能在 Node 环境下对每条语法规则和锚点提取做直接单测。**工程代价**：仅支持本设计约定的一组 GFM 子集，若后续需要在手册中混排复杂嵌套表格、多级嵌套引用或自定义 HTML 卡片，需要同步扩展 `manual-markdown.ts` 解析器。**演进路径**：已在接口层将正文渲染拆入 `ManualMarkdownRenderer`（同时接收 `blocks` 与章节原始 `rawMarkdown`），并在 `docs/user-manual.md` 坚持标准 GFM 与独立行 `<a id="slug"></a>` 语法；后续特性若需切换为第三方 Markdown 组件，只需替换 `manual-markdown.ts` 与 `ManualMarkdownRenderer` 内部实现，无需改动手册内容源、`ManualReader` 外框或工作台微帮助接线。
 2. **微帮助速查摘要（`help-topics.ts`）与手册长文（`docs/user-manual.md`）分文件维护**：为了保证点击 `?` 原地弹出 2–3 句精准口语化结论而不是硬截取长文首段，两者内容分别存放在 `help-topics.ts` 与 `docs/user-manual.md`。**工程代价**：单元测试 `tests/user-manual.test.ts` 可以自动拦截「`anchorId` 不存在」的死链问题，但无法自动校验速查摘要文本与长文正文的语义是否一致，功能升级（如修改并行模型上限或新增环境变量）时需人工核对两处表述。
 3. **手册正文使用结构化表格、提示块与文本流程卡替代静态 UI 截图**：项目支持浅色/深色主题与 4 档字号，且界面正处于快速迭代期，静态 PNG 截图极易与真实界面产生色差和文案脱节。**工程代价**：对于完全不打开工作台的纯离线读者，文字和结构化表格的直观度略低于带红框标注的真实界面截图，但在站内场景下该短板已由 PR #2 的聚光灯交互引导补足。
 4. **顶栏 `?` 按钮合并为「帮助」下拉菜单使重开新手引导多出一次点击**：为维持顶部工具栏在高密度按钮下的横向空间（避免再增加一个独立的「手册」顶栏按钮），将 `data-tour="topbar-tour"` 按钮改为「帮助」下拉触发器。**工程代价**：老用户手动重开「新手引导」由原来的 1 次点击变为 2 次点击（先展开菜单再点击首项），且在 `studio-workspace.tsx` 中需要额外处理菜单卸载时的焦点归还目标修正；此外首次登录时的自动新手引导弹窗逻辑不受影响，依然直接自动弹出。
