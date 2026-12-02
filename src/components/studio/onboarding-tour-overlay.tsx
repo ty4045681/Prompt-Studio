@@ -142,6 +142,7 @@ export function OnboardingTourOverlay({
 
     let cancelled = false;
     let rafHandle: number | null = null;
+    let scrollSettleTimer: number | null = null;
     let retryFrames = 0;
     let resizeObserver: ResizeObserver | null = null;
     let observedTarget: HTMLElement | null = null;
@@ -212,6 +213,8 @@ export function OnboardingTourOverlay({
               top: scrollTop,
               behavior: prefersReducedMotion ? "auto" : "smooth",
             });
+            if (scrollSettleTimer !== null) window.clearTimeout(scrollSettleTimer);
+            scrollSettleTimer = window.setTimeout(scheduleMeasure, 380);
           }
         }
 
@@ -256,6 +259,7 @@ export function OnboardingTourOverlay({
     return () => {
       cancelled = true;
       if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
+      if (scrollSettleTimer !== null) window.clearTimeout(scrollSettleTimer);
       resizeObserver?.disconnect();
       window.removeEventListener("scroll", scheduleMeasure, { capture: true });
       window.removeEventListener("resize", scheduleMeasure);
@@ -345,11 +349,7 @@ export function OnboardingTourOverlay({
       <svg
         className="fixed inset-0 h-full w-full"
         aria-hidden="true"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            cardRef.current?.focus();
-          }
-        }}
+        onClick={() => cardRef.current?.focus()}
       >
         <defs>
           <mask id={maskId}>

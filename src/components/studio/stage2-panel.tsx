@@ -223,7 +223,10 @@ export function Stage2Panel({
 
   return (
     <Card className="border-t-2 border-t-[var(--stage2)]">
-      <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between">
+      <CardHeader
+        data-tour="stage2-header"
+        className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between"
+      >
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
@@ -416,12 +419,13 @@ export function Stage2Panel({
           </div>
 
           {/* 自动承接与 Skill 匹配状态条 */}
-          {!hasStage1Result ? (
-            <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground">
-              等待 Stage 1 完成后自动承接场景、决策域并匹配同名 Skill
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-2.5">
+          <div data-tour="stage2-bridge">
+            {!hasStage1Result ? (
+              <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground">
+                等待 Stage 1 完成后自动承接场景、决策域并匹配同名 Skill
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-2.5">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-foreground">Stage 1 承接:</span>
                 <span className="font-medium text-foreground">
@@ -515,7 +519,8 @@ export function Stage2Panel({
                 )}
               </div>
             </div>
-          )}
+            )}
+          </div>
 
           {hasStage1Result && !collapsed && (
             <div className="space-y-4">

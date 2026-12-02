@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   BookOpen,
   Car,
+  CircleHelp,
   GitBranch,
   KeyRound,
   Loader2,
@@ -49,11 +50,13 @@ interface TopBarProps {
   skillCount: number;
   readyProviderCount: number;
   totalProviderCount: number;
+  tourPending?: boolean;
   onResetDefault: () => void;
   onOpenSkills: () => void;
   onOpenProviders: () => void;
   onOpenGitSheet: () => void;
   onOpenGovernanceSheet: () => void;
+  onStartTour: () => void;
   onMarkAllNotificationsSeen: () => void;
   onSyncFromNotification: () => void;
   onInspectCommit: (commitId: string) => void;
@@ -77,11 +80,13 @@ export function TopBar({
   skillCount,
   readyProviderCount,
   totalProviderCount,
+  tourPending = false,
   onResetDefault,
   onOpenSkills,
   onOpenProviders,
   onOpenGitSheet,
   onOpenGovernanceSheet,
+  onStartTour,
   onMarkAllNotificationsSeen,
   onSyncFromNotification,
   onInspectCommit,
@@ -110,6 +115,7 @@ export function TopBar({
             type="button"
             variant="outline"
             size="sm"
+            data-tour="topbar-branch"
             onClick={onOpenGitSheet}
             title={branchSummary.statusLabel}
             className="h-8 max-w-[230px] gap-1.5 px-2.5 text-xs"
@@ -137,15 +143,17 @@ export function TopBar({
           aria-label="全局工具栏"
           className="flex shrink-0 items-center gap-1.5 sm:gap-2"
         >
-          <NotificationPopover
-            notifications={notifications}
-            unreadCount={unreadCount}
-            lastSeenSeq={lastSeenSeq}
-            currentUserId={currentUserId}
-            onMarkAllSeen={onMarkAllNotificationsSeen}
-            onSyncFromNotification={onSyncFromNotification}
-            onInspectCommit={onInspectCommit}
-          />
+          <div data-tour="topbar-notifications" className="inline-flex">
+            <NotificationPopover
+              notifications={notifications}
+              unreadCount={unreadCount}
+              lastSeenSeq={lastSeenSeq}
+              currentUserId={currentUserId}
+              onMarkAllSeen={onMarkAllNotificationsSeen}
+              onSyncFromNotification={onSyncFromNotification}
+              onInspectCommit={onInspectCommit}
+            />
+          </div>
 
           <AlertDialog>
             <AlertDialogTrigger asChild>
@@ -153,6 +161,7 @@ export function TopBar({
                 type="button"
                 variant="outline"
                 size="sm"
+                data-tour="topbar-reset"
                 disabled={isMainBranch}
                 title={isMainBranch ? "受保护 main 分支不可重置" : "载入默认样例"}
                 className="h-9 gap-1.5 px-2.5"
@@ -181,6 +190,7 @@ export function TopBar({
             type="button"
             variant="outline"
             size="sm"
+            data-tour="topbar-skills"
             onClick={onOpenSkills}
             className="h-9 gap-1.5 px-2.5"
           >
@@ -195,6 +205,7 @@ export function TopBar({
             type="button"
             variant="outline"
             size="sm"
+            data-tour="topbar-providers"
             onClick={onOpenProviders}
             className="h-9 gap-1.5 px-2.5"
           >
@@ -208,27 +219,52 @@ export function TopBar({
             </Badge>
           </Button>
 
-          <div className="hidden sm:flex sm:items-center sm:gap-1.5">
-            <FontSizeToggle />
-            <ThemeToggle />
+          <div
+            data-tour="topbar-prefs-governance"
+            className="flex items-center gap-1.5"
+          >
+            <div className="hidden sm:flex sm:items-center sm:gap-1.5">
+              <FontSizeToggle />
+              <ThemeToggle />
+            </div>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onOpenGovernanceSheet}
+              className="h-8 gap-1 px-2 text-xs"
+              title="查看成员与主干权限"
+            >
+              {userRole === "main_maintainer" ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+              )}
+              <span className="hidden lg:inline">
+                {userRole === "main_maintainer" ? "主干维护" : "分支编辑"}
+              </span>
+            </Button>
           </div>
 
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="sm"
-            onClick={onOpenGovernanceSheet}
-            className="h-8 gap-1 px-2 text-xs"
-            title="查看成员与主干权限"
+            data-tour="topbar-tour"
+            onClick={onStartTour}
+            title="新手引导（完整功能导览）"
+            aria-label="打开新手引导"
+            className="relative h-8 gap-1.5 px-2.5 text-xs"
           >
-            {userRole === "main_maintainer" ? (
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+            <CircleHelp className="h-3.5 w-3.5 text-primary" />
+            <span className="hidden 2xl:inline">新手引导</span>
+            {tourPending && (
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-primary"
+              />
             )}
-            <span className="hidden lg:inline">
-              {userRole === "main_maintainer" ? "主干维护" : "分支编辑"}
-            </span>
           </Button>
 
           <div className="flex items-center gap-1.5 pl-1">
