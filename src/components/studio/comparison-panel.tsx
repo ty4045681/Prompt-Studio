@@ -125,7 +125,7 @@ export function ComparisonPanel({
   };
 
   return (
-    <Card>
+    <Card data-tour="comparison-panel">
       <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-800 text-xs font-bold text-white dark:bg-slate-200 dark:text-slate-900">

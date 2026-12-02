@@ -154,7 +154,7 @@ export function Stage1Panel({
           <CardTitle>Stage 1 · 场景与决策域识别</CardTitle>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="stage1-actions" className="flex flex-wrap items-center gap-2">
           <SingleModelSelect
             providers={providers}
             overrides={overrides}
@@ -256,7 +256,7 @@ export function Stage1Panel({
           </div>
 
           {!collapsed && (
-            <div className="space-y-4">
+            <div data-tour="stage1-inputs" className="space-y-4">
               <div className="grid gap-5 lg:grid-cols-2">
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold tracking-wide text-muted-foreground">

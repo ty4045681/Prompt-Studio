@@ -12,6 +12,7 @@ import type {
 } from "@/modules/version-control/domain/models";
 import {
   createDefaultGlobalWorkspaceState,
+  normalizeOnboardingTourState,
   type GlobalWorkspaceStatePayload,
   type ProviderSecretUpdateInput,
 } from "@/modules/workspace-sync/domain/models";
@@ -109,6 +110,7 @@ export class WorkspaceService {
       ...parsed,
       activeBranch,
       revision: row?.revision ?? 1,
+      onboardingTour: normalizeOnboardingTourState(parsed.onboardingTour),
     };
 
     const branchView = this.vcs.getEffectiveBranchView(userId, activeBranch);
@@ -192,6 +194,7 @@ export class WorkspaceService {
         ...params.state,
         activeBranch: targetBranch,
         revision: existing.revision + 1,
+        onboardingTour: normalizeOnboardingTourState(params.state.onboardingTour),
       };
       const ok = this.repo.updateWorkspaceStateCas({
         userId: params.userId,

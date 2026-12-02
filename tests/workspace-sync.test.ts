@@ -488,4 +488,149 @@ describe("workspace-sync and app-container", () => {
       container.close();
     }
   });
+
+  it("normalizes legacy workspaceState without onboardingTour and persists tour completion across branch switches", () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const login = container.identity.login({
+        username: "TourTester",
+        onUserProvisionInTx: ({ user, isNewUser, nowIso }) => {
+          container.provisionUserInTx({ user, isNewUser, nowIso });
+        },
+      });
+
+      const initialBoot = container.workspace.getBootstrapPayload(login.user.id);
+      expect(initialBoot.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "pending",
+        updatedAt: null,
+      });
+
+      // Simulate a legacy DB row whose state_json lacks onboardingTour
+      const legacyStateJson = JSON.stringify({
+        activeBranch: initialBoot.workspaceState.activeBranch,
+        revision: initialBoot.workspaceState.revision,
+        stage1Target: null,
+        stage1Temp: 0.3,
+        stage1Collapsed: false,
+        stage2ParallelMode: false,
+        stage2SingleTarget: null,
+        stage2MultiTargets: [],
+        stage2Temp: 0.3,
+        stage2Collapsed: false,
+        comparisonUi: { selectedGroupId: null, scope: "mine", viewMode: "table" },
+        uiPreferences: { theme: "dark", fontSize: "lg" },
+      });
+      container.db
+        .prepare("UPDATE user_workspace_states SET state_json = ? WHERE user_id = ?")
+        .run(legacyStateJson, login.user.id);
+
+      const legacyBoot = container.workspace.getBootstrapPayload(login.user.id);
+      expect(legacyBoot.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "pending",
+        updatedAt: null,
+      });
+      expect(legacyBoot.workspaceState.uiPreferences).toEqual({
+        theme: "dark",
+        fontSize: "lg",
+      });
+
+      const completedAt = "2026-12-02T03:55:00.000Z";
+      const saved = container.workspace.saveWorkspaceState({
+        userId: login.user.id,
+        sessionId: login.session.id,
+        expectedRevision: legacyBoot.workspaceState.revision,
+        state: {
+          ...legacyBoot.workspaceState,
+          onboardingTour: {
+            version: 1,
+            status: "completed",
+            updatedAt: completedAt,
+          },
+        },
+      });
+      expect(saved.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "completed",
+        updatedAt: completedAt,
+      });
+
+      const switched = container.workspace.switchBranch(
+        login.user.id,
+        "main",
+        login.session.id,
+      );
+      expect(switched.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "completed",
+        updatedAt: completedAt,
+      });
+
+      const reboot = container.workspace.getBootstrapPayload(login.user.id);
+      expect(reboot.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "completed",
+        updatedAt: completedAt,
+      });
+
+      // Saving onboardingTour directly while on protected main branch must succeed without PROTECTED_BRANCH
+      const mainDismissedAt = "2026-12-02T04:10:00.000Z";
+      const savedOnMain = container.workspace.saveWorkspaceState({
+        userId: login.user.id,
+        sessionId: login.session.id,
+        expectedRevision: reboot.workspaceState.revision,
+        state: {
+          ...reboot.workspaceState,
+          onboardingTour: {
+            version: 1,
+            status: "dismissed",
+            updatedAt: mainDismissedAt,
+          },
+        },
+        branchSnapshot: undefined,
+        branchRuntimeState: switched.branchView.runtimeState,
+      });
+      expect(savedOnMain.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "dismissed",
+        updatedAt: mainDismissedAt,
+      });
+
+      // Malformed onboardingTour payload is safely normalized on save & bootstrap
+      const savedMalformed = container.workspace.saveWorkspaceState({
+        userId: login.user.id,
+        sessionId: login.session.id,
+        expectedRevision: savedOnMain.workspaceState.revision,
+        state: {
+          ...savedOnMain.workspaceState,
+          onboardingTour: {
+            version: -1,
+            status: "unknown" as never,
+            updatedAt: 123 as never,
+          },
+        },
+      });
+      expect(savedMalformed.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "pending",
+        updatedAt: null,
+      });
+
+      const afterMalformedBoot = container.workspace.getBootstrapPayload(login.user.id);
+      expect(afterMalformedBoot.workspaceState.onboardingTour).toEqual({
+        version: 1,
+        status: "pending",
+        updatedAt: null,
+      });
+    } finally {
+      container.close();
+    }
+  });
 });

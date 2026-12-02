@@ -1,6 +1,42 @@
 import { DEFAULT_TEMPERATURE } from "@/lib/constants";
 import type { ModelTarget, ProviderId } from "@/types/studio";
 
+export const ONBOARDING_TOUR_VERSION = 1;
+
+export type OnboardingTourStatus = "pending" | "completed" | "dismissed";
+
+export interface OnboardingTourState {
+  version: number;
+  status: OnboardingTourStatus;
+  updatedAt: string | null;
+}
+
+export function createDefaultOnboardingTourState(): OnboardingTourState {
+  return {
+    version: ONBOARDING_TOUR_VERSION,
+    status: "pending",
+    updatedAt: null,
+  };
+}
+
+export function normalizeOnboardingTourState(
+  raw?: Partial<OnboardingTourState> | null,
+): OnboardingTourState {
+  if (!raw || typeof raw !== "object") {
+    return createDefaultOnboardingTourState();
+  }
+  const version =
+    typeof raw.version === "number" && Number.isInteger(raw.version) && raw.version > 0
+      ? raw.version
+      : ONBOARDING_TOUR_VERSION;
+  const status: OnboardingTourStatus =
+    raw.status === "pending" || raw.status === "completed" || raw.status === "dismissed"
+      ? raw.status
+      : "pending";
+  const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : null;
+  return { version, status, updatedAt };
+}
+
 export interface GlobalWorkspaceStatePayload {
   activeBranch: string;
   revision: number;
@@ -21,6 +57,7 @@ export interface GlobalWorkspaceStatePayload {
     theme: "light" | "dark" | "system";
     fontSize: "sm" | "md" | "lg" | "xl";
   };
+  onboardingTour?: OnboardingTourState;
 }
 
 export interface StoredProviderSecretRow {
@@ -64,5 +101,6 @@ export function createDefaultGlobalWorkspaceState(
       theme: "light",
       fontSize: "md",
     },
+    onboardingTour: createDefaultOnboardingTourState(),
   };
 }

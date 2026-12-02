@@ -19,6 +19,7 @@ import {
   MainUpdatePopupDialog,
   type MainUpdateItem,
 } from "@/components/studio/main-update-popup-dialog";
+import { OnboardingTourOverlay } from "@/components/studio/onboarding-tour-overlay";
 import { ProviderConfigSheet } from "@/components/studio/provider-config-sheet";
 import { SessionEvictedDialog } from "@/components/studio/session-evicted-dialog";
 import { SkillLibrarySheet } from "@/components/studio/skill-library-sheet";
@@ -44,6 +45,19 @@ import {
   LOGOUT_FLUSH_TIMEOUT_MS,
 } from "@/lib/constants";
 import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
+import {
+  ONBOARDING_TOUR_VERSION,
+  createDefaultOnboardingTourState,
+  isTourStateAhead,
+  mergeTourStates,
+  normalizeOnboardingTourState,
+  readLocalTourState,
+  resolveNextTourStatus,
+  shouldAutoStartOnboardingTour,
+  writeLocalTourState,
+  type OnboardingTourState,
+  type TourStepDefinition,
+} from "@/lib/onboarding-tour";
 import { renderStage2Prompt } from "@/lib/prompt-engine";
 import { SyncOutbox, type SyncOutboxStatus } from "@/lib/sync-outbox";
 import type { UserRole } from "@/modules/identity-session/domain/models";
@@ -255,6 +269,15 @@ export function StudioWorkspace() {
     lastSavedAt: null,
   });
 
+  // Onboarding tour
+  const [onboardingTourState, setOnboardingTourState] =
+    React.useState<OnboardingTourState>(createDefaultOnboardingTourState);
+  const [tourOpen, setTourOpen] = React.useState(false);
+  const [tourStepIndex, setTourStepIndex] = React.useState(0);
+  const tourAutoTriggeredRef = React.useRef(false);
+  const tourReturnFocusRef = React.useRef<HTMLElement | null>(null);
+  const pendingTourBackfillRef = React.useRef<OnboardingTourState | null>(null);
+
   const applyingHydrationRef = React.useRef(false);
   const overridesRef = React.useRef(overrides);
   overridesRef.current = overrides;
@@ -354,6 +377,12 @@ export function StudioWorkspace() {
     setSelectedGroupId(null);
     setComparisonScope("mine");
     setComparisonViewMode("table");
+    setOnboardingTourState(createDefaultOnboardingTourState());
+    setTourOpen(false);
+    setTourStepIndex(0);
+    tourAutoTriggeredRef.current = false;
+    tourReturnFocusRef.current = null;
+    pendingTourBackfillRef.current = null;
   }, []);
 
   const handleAuthInvalidated = React.useCallback(
@@ -687,6 +716,18 @@ export function StudioWorkspace() {
       if (ws.uiPreferences.fontSize && ws.uiPreferences.fontSize !== fontSize) {
         setFontSize(ws.uiPreferences.fontSize as FontSizeLevel);
       }
+
+      const effectiveUserId = data.user?.id ?? authUserRef.current?.id ?? null;
+      const serverTour = normalizeOnboardingTourState(ws.onboardingTour);
+      const localTour = effectiveUserId ? readLocalTourState(effectiveUserId) : null;
+      const mergedTour = mergeTourStates(serverTour, localTour);
+      setOnboardingTourState(mergedTour);
+      if (effectiveUserId && (!localTour || isTourStateAhead(mergedTour, localTour))) {
+        writeLocalTourState(effectiveUserId, mergedTour);
+      }
+      pendingTourBackfillRef.current = isTourStateAhead(mergedTour, serverTour)
+        ? mergedTour
+        : null;
     },
     [ensureOutbox, fetchAllReadyModels, fontSize, setFontSize, setTheme, theme],
   );
@@ -772,6 +813,7 @@ export function StudioWorkspace() {
         theme: resolvedTheme,
         fontSize,
       },
+      onboardingTour: onboardingTourState,
     };
 
     const branchSnapshot: WorkspaceAssetSnapshot = {
@@ -822,6 +864,7 @@ export function StudioWorkspace() {
     headCommitId,
     isMainBranch,
     justSavedGroup,
+    onboardingTourState,
     selectedGroupId,
     skillMatchStatus,
     skillsMap,
@@ -883,12 +926,18 @@ export function StudioWorkspace() {
     selectedGroupId,
     theme,
     fontSize,
+    onboardingTourState,
   ]);
 
   // Clear hydration guard after all autosave effects in the hydrated commit finish
   React.useEffect(() => {
     if (applyingHydrationRef.current && !booting && authUser) {
       applyingHydrationRef.current = false;
+      const backfill = pendingTourBackfillRef.current;
+      if (backfill && !evictionState.open) {
+        pendingTourBackfillRef.current = null;
+        void outboxRef.current?.flushNow(buildCurrentSyncPayload());
+      }
     }
   });
 
@@ -1460,22 +1509,39 @@ export function StudioWorkspace() {
     }
   };
 
-  const handleCreateBranchFromMain = async () => {
-    await flushOutboxBeforeMutation();
-    const base = `feat/${(authUser?.displayName ?? "dev").toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
-    const res = await fetch("/api/vcs/branches", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: base, fromRef: "main", switchToBranch: true }),
-    });
-    const data = await res.json();
-    if (handleIf401(res, data)) return;
-    if (data.ok) {
-      await loadBootstrap();
-      setGitSheetTab("branches");
-      setGitSheetOpen(true);
-    }
-  };
+  const handleCreateBranchFromMain = React.useCallback(
+    async (options?: { overrideTourState?: OnboardingTourState }): Promise<boolean> => {
+      if (authUserRef.current && !evictionState.open) {
+        const syncPayload = buildCurrentSyncPayload();
+        const finalPayload = options?.overrideTourState
+          ? {
+              ...syncPayload,
+              state: {
+                ...syncPayload.state,
+                onboardingTour: options.overrideTourState,
+              },
+            }
+          : syncPayload;
+        await outboxRef.current?.flushNow(finalPayload);
+      }
+      const base = `feat/${(authUserRef.current?.displayName ?? "dev").toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
+      const res = await fetch("/api/vcs/branches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: base, fromRef: "main", switchToBranch: true }),
+      });
+      const data = await res.json();
+      if (handleIf401(res, data)) return false;
+      if (data.ok) {
+        await loadBootstrap();
+        setGitSheetTab("branches");
+        setGitSheetOpen(true);
+        return true;
+      }
+      return false;
+    },
+    [buildCurrentSyncPayload, evictionState.open, handleIf401, loadBootstrap],
+  );
 
   const handleRescueConflictBranch = async (fromCommitId: string) => {
     const syncPayload = buildCurrentSyncPayload();
@@ -1947,6 +2013,10 @@ export function StudioWorkspace() {
   const handleAckPopup = async (action: "sync" | "main" | "dismiss") => {
     const maxSeq = pendingPopupUpdates.reduce((m, i) => Math.max(m, i.seq), 0);
     setPendingPopupUpdates([]);
+    if (action === "sync") {
+      setGitSheetTab("branches");
+      setGitSheetOpen(true);
+    }
     if (maxSeq > 0) {
       const res = await fetch("/api/notifications/ack-popup", {
         method: "POST",
@@ -1956,10 +2026,7 @@ export function StudioWorkspace() {
       const data = await res.json().catch(() => ({}));
       if (handleIf401(res, data)) return;
     }
-    if (action === "sync") {
-      setGitSheetTab("branches");
-      setGitSheetOpen(true);
-    } else if (action === "main") {
+    if (action === "main") {
       await handleSwitchBranch("main");
     }
   };
@@ -1985,6 +2052,136 @@ export function StudioWorkspace() {
   const hasStage1Result = Boolean(
     stage1Result || stage2Inputs.stage1Result.recommended_domain.trim(),
   );
+
+  const hasActiveSystemModalForTour =
+    evictionState.open ||
+    Boolean(conflictContext) ||
+    skillsSheetOpen ||
+    providersSheetOpen ||
+    gitSheetOpen ||
+    governanceSheetOpen;
+
+  const hasBlockingModalForTour =
+    hasActiveSystemModalForTour || pendingPopupUpdates.length > 0;
+
+  React.useEffect(() => {
+    if (booting || !authUser) return;
+    if (
+      shouldAutoStartOnboardingTour({
+        tourState: onboardingTourState,
+        currentVersion: ONBOARDING_TOUR_VERSION,
+        hasBlockingModal: hasBlockingModalForTour,
+        alreadyAutoTriggered: tourAutoTriggeredRef.current,
+      })
+    ) {
+      tourAutoTriggeredRef.current = true;
+      setTourStepIndex(0);
+      setTourOpen(true);
+    }
+  }, [booting, authUser, onboardingTourState, hasBlockingModalForTour]);
+
+  React.useEffect(() => {
+    if (hasActiveSystemModalForTour && tourOpen) {
+      setTourOpen(false);
+    }
+  }, [hasActiveSystemModalForTour, tourOpen]);
+
+  const restoreTourFocus = React.useCallback(() => {
+    const target = tourReturnFocusRef.current;
+    tourReturnFocusRef.current = null;
+    if (target && typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        if (target.isConnected && typeof target.focus === "function") {
+          target.focus();
+        }
+      });
+    }
+  }, []);
+
+  const handleStartTour = React.useCallback(() => {
+    if (typeof document !== "undefined") {
+      tourReturnFocusRef.current = document.activeElement as HTMLElement | null;
+    }
+    setSkillsSheetOpen(false);
+    setProvidersSheetOpen(false);
+    setGitSheetOpen(false);
+    setGovernanceSheetOpen(false);
+    setTourStepIndex(0);
+    setTourOpen(true);
+  }, []);
+
+  const handleCompleteTour = React.useCallback(() => {
+    const next = resolveNextTourStatus(
+      onboardingTourState,
+      "complete",
+      new Date().toISOString(),
+    );
+    setTourOpen(false);
+    setOnboardingTourState(next);
+    if (authUser) {
+      writeLocalTourState(authUser.id, next);
+    }
+    restoreTourFocus();
+  }, [onboardingTourState, authUser, restoreTourFocus]);
+
+  const handleDismissTour = React.useCallback(() => {
+    const next = resolveNextTourStatus(
+      onboardingTourState,
+      "dismiss",
+      new Date().toISOString(),
+    );
+    setTourOpen(false);
+    if (next !== onboardingTourState) {
+      setOnboardingTourState(next);
+      if (authUser) {
+        writeLocalTourState(authUser.id, next);
+      }
+    }
+    restoreTourFocus();
+  }, [onboardingTourState, authUser, restoreTourFocus]);
+
+  const handlePrepareTourStep = React.useCallback(
+    (step: TourStepDefinition) => {
+      if (step.expandPanel === "stage1" && stage1Collapsed) {
+        setStage1Collapsed(false);
+      } else if (step.expandPanel === "stage2" && stage2Collapsed) {
+        setStage2Collapsed(false);
+      }
+    },
+    [stage1Collapsed, stage2Collapsed],
+  );
+
+  const handleQuickOpenProvidersFromTour = React.useCallback(() => {
+    const next = resolveNextTourStatus(
+      onboardingTourState,
+      "complete",
+      new Date().toISOString(),
+    );
+    setTourOpen(false);
+    setOnboardingTourState(next);
+    if (authUser) {
+      writeLocalTourState(authUser.id, next);
+    }
+    tourReturnFocusRef.current = null;
+    setProvidersSheetOpen(true);
+  }, [onboardingTourState, authUser]);
+
+  const handleQuickCreateBranchFromTour = React.useCallback(async () => {
+    const next = resolveNextTourStatus(
+      onboardingTourState,
+      "complete",
+      new Date().toISOString(),
+    );
+    setTourOpen(false);
+    tourReturnFocusRef.current = null;
+    if (authUser) {
+      writeLocalTourState(authUser.id, next);
+    }
+    const branched = await handleCreateBranchFromMain({ overrideTourState: next });
+    if (!branched) {
+      setOnboardingTourState(next);
+    }
+  }, [onboardingTourState, authUser, handleCreateBranchFromMain]);
 
   if (booting) {
     return (
@@ -2042,6 +2239,10 @@ export function StudioWorkspace() {
         skillCount={skills.length}
         readyProviderCount={readyProviderCount}
         totalProviderCount={providers.length || 6}
+        tourPending={
+          onboardingTourState.status === "pending" ||
+          onboardingTourState.version < ONBOARDING_TOUR_VERSION
+        }
         onResetDefault={() => void handleResetDefault()}
         onOpenSkills={() => {
           setSkillFocusName(null);
@@ -2055,6 +2256,7 @@ export function StudioWorkspace() {
           setGitSheetOpen(true);
         }}
         onOpenGovernanceSheet={() => setGovernanceSheetOpen(true)}
+        onStartTour={handleStartTour}
         onMarkAllNotificationsSeen={() => void handleMarkAllNotificationsSeen()}
         onSyncFromNotification={() => {
           void flushOutboxBeforeMutation();
@@ -2334,11 +2536,30 @@ export function StudioWorkspace() {
       />
 
       <MainUpdatePopupDialog
-        open={pendingPopupUpdates.length > 0 && !evictionState.open}
+        open={pendingPopupUpdates.length > 0 && !evictionState.open && !tourOpen}
         updates={pendingPopupUpdates}
         onSyncNow={() => void handleAckPopup("sync")}
         onViewMain={() => void handleAckPopup("main")}
         onDismiss={() => void handleAckPopup("dismiss")}
+      />
+
+      <OnboardingTourOverlay
+        open={tourOpen}
+        stepIndex={tourStepIndex}
+        context={{
+          readyProviderCount,
+          totalProviderCount: providers.length || 6,
+          isMainBranch,
+          activeBranch,
+          skillCount: skills.length,
+          hasStage1Result,
+        }}
+        onStepIndexChange={setTourStepIndex}
+        onPrepareStep={handlePrepareTourStep}
+        onComplete={handleCompleteTour}
+        onDismiss={handleDismissTour}
+        onQuickOpenProviders={handleQuickOpenProvidersFromTour}
+        onQuickCreateBranch={() => void handleQuickCreateBranchFromTour()}
       />
     </div>
   );

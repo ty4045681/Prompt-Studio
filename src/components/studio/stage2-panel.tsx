@@ -223,7 +223,10 @@ export function Stage2Panel({
 
   return (
     <Card className="border-t-2 border-t-[var(--stage2)]">
-      <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between">
+      <CardHeader
+        data-tour="stage2-header"
+        className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between"
+      >
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
@@ -416,106 +419,108 @@ export function Stage2Panel({
           </div>
 
           {/* 自动承接与 Skill 匹配状态条 */}
-          {!hasStage1Result ? (
-            <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground">
-              等待 Stage 1 完成后自动承接场景、决策域并匹配同名 Skill
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-foreground">Stage 1 承接:</span>
-                <span className="font-medium text-foreground">
-                  {inputs.stage1Result.recommended_scene}
-                </span>
-                <Badge variant="info">{inputs.stage1Result.recommended_domain}</Badge>
+          <div data-tour="stage2-bridge">
+            {!hasStage1Result ? (
+              <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-4 text-center text-xs text-muted-foreground">
+                等待 Stage 1 完成后自动承接场景、决策域并匹配同名 Skill
               </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-foreground">Stage 1 承接:</span>
+                  <span className="font-medium text-foreground">
+                    {inputs.stage1Result.recommended_scene}
+                  </span>
+                  <Badge variant="info">{inputs.stage1Result.recommended_domain}</Badge>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={quickUploadRef}
-                  type="file"
-                  accept=".md,text/markdown"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) onQuickUploadSkill(file);
-                    e.target.value = "";
-                  }}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={quickUploadRef}
+                    type="file"
+                    accept=".md,text/markdown"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) onQuickUploadSkill(file);
+                      e.target.value = "";
+                    }}
+                  />
 
-                {skillMatchStatus === "matched" && inputs.skillName && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>{inputs.skillName}</span>
-                  </button>
-                )}
-
-                {skillMatchStatus === "fallback" && inputs.skillName && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-blue-300 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-800 dark:border-blue-800 dark:bg-blue-950/70 dark:text-blue-200"
-                  >
-                    <span>兜底 Skill：{inputs.skillName}</span>
-                  </button>
-                )}
-
-                {skillMatchStatus === "bare" && (
-                  <Badge variant="warning">无 Skill 裸跑模式</Badge>
-                )}
-
-                {skillMatchStatus === "missing" && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="warning">
-                      缺少 {inputs.stage1Result.recommended_domain}.md
-                    </Badge>
-                    <Button
+                  {skillMatchStatus === "matched" && inputs.skillName && (
+                    <button
                       type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={locked || readOnlyAssets}
-                      onClick={() => quickUploadRef.current?.click()}
-                      className="h-7 gap-1 px-2 text-xs"
+                      onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200"
                     >
-                      <Upload className="h-3 w-3" />
-                      上传
-                    </Button>
-                    {skills.length > 0 && (
-                      <Select
-                        disabled={locked}
-                        onValueChange={(fileName) => onSelectFallbackSkill(fileName)}
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{inputs.skillName}</span>
+                    </button>
+                  )}
+
+                  {skillMatchStatus === "fallback" && inputs.skillName && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-blue-300 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-800 dark:border-blue-800 dark:bg-blue-950/70 dark:text-blue-200"
+                    >
+                      <span>兜底 Skill：{inputs.skillName}</span>
+                    </button>
+                  )}
+
+                  {skillMatchStatus === "bare" && (
+                    <Badge variant="warning">无 Skill 裸跑模式</Badge>
+                  )}
+
+                  {skillMatchStatus === "missing" && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="warning">
+                        缺少 {inputs.stage1Result.recommended_domain}.md
+                      </Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={locked || readOnlyAssets}
+                        onClick={() => quickUploadRef.current?.click()}
+                        className="h-7 gap-1 px-2 text-xs"
                       >
-                        <SelectTrigger className="h-7 w-36 text-xs">
-                          <SelectValue placeholder="选兜底文档" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {skills.map((s) => (
-                            <SelectItem key={s.fileName} value={s.fileName}>
-                              {s.fileName}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={locked}
-                      onClick={onAllowBareRun}
-                      className="h-7 px-2 text-xs"
-                    >
-                      无 Skill 运行
-                    </Button>
-                  </div>
-                )}
+                        <Upload className="h-3 w-3" />
+                        上传
+                      </Button>
+                      {skills.length > 0 && (
+                        <Select
+                          disabled={locked}
+                          onValueChange={(fileName) => onSelectFallbackSkill(fileName)}
+                        >
+                          <SelectTrigger className="h-7 w-36 text-xs">
+                            <SelectValue placeholder="选兜底文档" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {skills.map((s) => (
+                              <SelectItem key={s.fileName} value={s.fileName}>
+                                {s.fileName}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={locked}
+                        onClick={onAllowBareRun}
+                        className="h-7 px-2 text-xs"
+                      >
+                        无 Skill 运行
+                      </Button>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           {hasStage1Result && !collapsed && (
             <div className="space-y-4">
