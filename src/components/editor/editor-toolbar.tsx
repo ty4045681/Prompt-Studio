@@ -121,9 +121,13 @@ export function EditorToolbar({
         {isMarkdown && !readOnly && (
           <button
             type="button"
-            disabled={formatting}
+            disabled={formatting || viewMode === "preview"}
             onClick={onFormat}
-            title="使用 Prettier 规范化 Markdown 排版 (Shift+Alt+F)"
+            title={
+              viewMode === "preview"
+                ? "请切回源码或分栏视图后规范化"
+                : "使用 Prettier 规范化 Markdown 排版 (Shift+Alt+F)"
+            }
             className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >
             {formatting ? (
@@ -149,7 +153,9 @@ export function EditorToolbar({
 
         {isJson && (
           <>
-            <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+            {!readOnly && (
+              <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+            )}
             <button
               type="button"
               onClick={onFoldAll}
@@ -244,8 +250,8 @@ export function EditorToolbar({
         <button
           type="button"
           onClick={onOpenSearch}
-          aria-label="查找与替换"
-          title="查找与替换 (Cmd/Ctrl+F)"
+          aria-label={readOnly ? "查找" : "查找与替换"}
+          title={readOnly ? "查找 (Cmd/Ctrl+F)" : "查找与替换 (Cmd/Ctrl+F)"}
           className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Search className="h-3.5 w-3.5" />

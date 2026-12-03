@@ -40,6 +40,22 @@ const INLINE_COMMAND_CONFIG: Record<
   code: { marker: "`", placeholder: "代码" },
 };
 
+function countConsecutiveCharsLeft(str: string, index: number, ch: string): number {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && str[i] === ch; i--) {
+    count += 1;
+  }
+  return count;
+}
+
+function countConsecutiveCharsRight(str: string, index: number, ch: string): number {
+  let count = 0;
+  for (let i = index; i < str.length && str[i] === ch; i++) {
+    count += 1;
+  }
+  return count;
+}
+
 function applyInlineCommand(
   doc: string,
   from: number,
@@ -61,33 +77,68 @@ function applyInlineCommand(
   }
 
   const selected = doc.slice(from, to);
-  if (
-    selected.length >= mLen * 2 &&
-    selected.startsWith(marker) &&
-    selected.endsWith(marker)
-  ) {
-    const inner = selected.slice(mLen, -mLen);
-    return {
-      from,
-      to,
-      insert: inner,
-      selectionFrom: from,
-      selectionTo: from + inner.length,
-    };
-  }
 
-  if (
-    from >= mLen &&
-    doc.slice(from - mLen, from) === marker &&
-    doc.slice(to, to + mLen) === marker
-  ) {
-    return {
-      from: from - mLen,
-      to: to + mLen,
-      insert: selected,
-      selectionFrom: from - mLen,
-      selectionTo: from - mLen + selected.length,
-    };
+  if (command === "italic") {
+    // Only unwrap single `*` when run count is odd (`*x*` or `***x***`), never strip bold `**x**`
+    let innerStart = 0;
+    while (innerStart < selected.length && selected[innerStart] === "*") {
+      innerStart += 1;
+    }
+    let innerEnd = 0;
+    while (innerEnd < selected.length - innerStart && selected[selected.length - 1 - innerEnd] === "*") {
+      innerEnd += 1;
+    }
+    if (innerStart % 2 === 1 && innerEnd % 2 === 1 && selected.length > 2) {
+      const inner = selected.slice(1, -1);
+      return {
+        from,
+        to,
+        insert: inner,
+        selectionFrom: from,
+        selectionTo: from + inner.length,
+      };
+    }
+
+    const leftStars = countConsecutiveCharsLeft(doc, from, "*");
+    const rightStars = countConsecutiveCharsRight(doc, to, "*");
+    if (leftStars % 2 === 1 && rightStars % 2 === 1) {
+      return {
+        from: from - 1,
+        to: to + 1,
+        insert: selected,
+        selectionFrom: from - 1,
+        selectionTo: from - 1 + selected.length,
+      };
+    }
+  } else {
+    if (
+      selected.length >= mLen * 2 &&
+      selected.startsWith(marker) &&
+      selected.endsWith(marker)
+    ) {
+      const inner = selected.slice(mLen, -mLen);
+      return {
+        from,
+        to,
+        insert: inner,
+        selectionFrom: from,
+        selectionTo: from + inner.length,
+      };
+    }
+
+    if (
+      from >= mLen &&
+      doc.slice(from - mLen, from) === marker &&
+      doc.slice(to, to + mLen) === marker
+    ) {
+      return {
+        from: from - mLen,
+        to: to + mLen,
+        insert: selected,
+        selectionFrom: from - mLen,
+        selectionTo: from - mLen + selected.length,
+      };
+    }
   }
 
   const insert = `${marker}${selected}${marker}`;
@@ -101,7 +152,7 @@ function applyInlineCommand(
 }
 
 function getLineSpan(doc: string, from: number, to: number): { lineStart: number; lineEnd: number } {
-  const lineStart = doc.lastIndexOf("\n", Math.max(0, from - 1)) + 1;
+  const lineStart = from === 0 ? 0 : doc.lastIndexOf("\n", from - 1) + 1;
   const effectiveTo = to > from && doc[to - 1] === "\n" ? to - 1 : to;
   const nextNewline = doc.indexOf("\n", effectiveTo);
   const lineEnd = nextNewline === -1 ? doc.length : nextNewline;
@@ -284,11 +335,11 @@ export async function formatMarkdownWithPrettier(
         tabWidth: 2,
       });
     }
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       code: "FORMAT_ERROR",
-      message: err instanceof Error ? err.message : "格式化失败，已保留原文",
+      message: "格式化失败，已保留原文",
     };
   }
 

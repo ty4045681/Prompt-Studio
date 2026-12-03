@@ -306,10 +306,6 @@ export function buildEditorTheme(isDark: boolean, readOnly: boolean) {
         textDecoration: "underline wavy #ef4444",
         textUnderlineOffset: "3px",
       },
-      ".cm-lint-marker-error": {
-        content: '"●"',
-        color: "#ef4444",
-      },
       ".cm-tooltip-lint": {
         padding: "6px 10px",
         fontSize: "12px",
@@ -453,6 +449,7 @@ interface EditorSurfaceProps {
   isDark: boolean;
   fontSize: string;
   activeViewRef: React.MutableRefObject<EditorView | null>;
+  onEditorReady?: (view: EditorView) => void;
 }
 
 function EditorSurface({
@@ -476,9 +473,19 @@ function EditorSurface({
   isDark,
   fontSize,
   activeViewRef,
+  onEditorReady,
 }: EditorSurfaceProps) {
+  const surfaceRef = React.useRef<HTMLDivElement | null>(null);
   const cmRef = React.useRef<ReactCodeMirrorRef | null>(null);
   const ownViewRef = React.useRef<EditorView | null>(null);
+  const mountedRef = React.useRef(true);
+  const readOnlyRef = React.useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const onChangeRef = React.useRef(onChange);
+  onChangeRef.current = onChange;
+  const onEditorReadyRef = React.useRef(onEditorReady);
+  onEditorReadyRef.current = onEditorReady;
+
   const [searchPanel, setSearchPanel] = React.useState<{
     dom: HTMLElement;
     view: EditorView;
@@ -496,19 +503,57 @@ function EditorSurface({
   const pendingSearchOpenRef = React.useRef<{ replace: boolean } | null>(null);
 
   React.useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (feedbackTimerRef.current) {
         clearTimeout(feedbackTimerRef.current);
       }
       if (ownViewRef.current && activeViewRef.current === ownViewRef.current) {
         activeViewRef.current = null;
       }
+      ownViewRef.current = null;
     };
   }, [activeViewRef]);
 
   React.useEffect(() => {
     cmRef.current?.view?.requestMeasure();
   }, [fontSize, viewMode, isFullscreen]);
+
+  // Capture Escape at window level BEFORE Radix DismissableLayer's document-capture listener
+  React.useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const root = surfaceRef.current;
+      const target = event.target;
+      if (!root || !(target instanceof Node) || !root.contains(target)) {
+        return;
+      }
+      const view = cmRef.current?.view;
+      if (!view || !view.dom.isConnected) {
+        return;
+      }
+      if (completionStatus(view.state) !== null) {
+        closeCompletion(view);
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (searchPanelOpen(view.state)) {
+        closeSearchPanel(view);
+        setSearchPanel(null);
+        view.focus();
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onWindowKeyDown, { capture: true });
+    };
+  }, []);
 
   const showFeedback = React.useCallback(
     (tone: "success" | "error", text: string) => {
@@ -530,28 +575,30 @@ function EditorSurface({
 
   const openSearchWithSelection = React.useCallback(
     (view: EditorView, expandReplace: boolean) => {
+      const prevQuery = getSearchQuery(view.state);
       const sel = view.state.selection.main;
+      let nextSearch = prevQuery.search;
       if (!sel.empty) {
         const selected = view.state.sliceDoc(sel.from, sel.to);
         if (!selected.includes("\n") && selected.length <= 200) {
-          const prevQuery = getSearchQuery(view.state);
-          view.dispatch({
-            effects: setSearchQuery.of(
-              new SearchQuery({
-                search: selected,
-                replace: prevQuery.replace,
-                caseSensitive: prevQuery.caseSensitive,
-                wholeWord: prevQuery.wholeWord,
-                regexp: prevQuery.regexp,
-              }),
-            ),
-          });
+          nextSearch = selected;
         }
       }
       setReplaceExpanded(expandReplace && !readOnly);
       if (!searchPanelOpen(view.state)) {
         openSearchPanel(view);
       }
+      view.dispatch({
+        effects: setSearchQuery.of(
+          new SearchQuery({
+            search: nextSearch,
+            replace: prevQuery.replace,
+            caseSensitive: prevQuery.caseSensitive,
+            wholeWord: prevQuery.wholeWord,
+            regexp: prevQuery.regexp,
+          }),
+        ),
+      });
       setSearchFocusSignal((n) => n + 1);
     },
     [readOnly],
@@ -568,17 +615,6 @@ function EditorSurface({
       openSearchWithSelection(view, false);
     }
   }, [language, viewMode, onChangeViewMode, openSearchWithSelection]);
-
-  React.useEffect(() => {
-    if (viewMode !== "preview" && pendingSearchOpenRef.current) {
-      const view = cmRef.current?.view;
-      if (view) {
-        const pending = pendingSearchOpenRef.current;
-        pendingSearchOpenRef.current = null;
-        openSearchWithSelection(view, pending.replace);
-      }
-    }
-  }, [viewMode, openSearchWithSelection]);
 
   const handleJumpToJsonError = React.useCallback(() => {
     const view = cmRef.current?.view;
@@ -608,7 +644,7 @@ function EditorSurface({
 
   const handleFormat = React.useCallback(async () => {
     const view = cmRef.current?.view;
-    if (!view || readOnly) return;
+    if (!view || readOnlyRef.current) return;
     const currentText = view.state.doc.toString();
 
     if (language === "json") {
@@ -638,26 +674,39 @@ function EditorSurface({
       setFormatting(true);
       try {
         const res = await formatMarkdownWithPrettier(currentText);
+        if (!mountedRef.current) return;
         if (!res.ok) {
           showFeedback("error", res.message);
           return;
         }
+        const activeView = cmRef.current?.view;
+        if (
+          readOnlyRef.current ||
+          !activeView ||
+          activeView !== view ||
+          !activeView.dom.isConnected ||
+          activeView.state.doc.toString() !== currentText
+        ) {
+          showFeedback("error", "文档已变更，已取消规范化");
+          return;
+        }
         if (res.changed) {
-          const activeView = cmRef.current?.view;
-          if (activeView) {
-            activeView.dispatch({
-              changes: { from: 0, to: activeView.state.doc.length, insert: res.text },
-            });
-          }
+          activeView.dispatch({
+            changes: { from: 0, to: activeView.state.doc.length, insert: res.text },
+          });
+          activeView.focus();
           showFeedback("success", "已规范化");
         } else {
+          activeView.focus();
           showFeedback("success", "已符合规范");
         }
       } finally {
-        setFormatting(false);
+        if (mountedRef.current) {
+          setFormatting(false);
+        }
       }
     }
-  }, [language, readOnly, formatting, showFeedback]);
+  }, [language, formatting, showFeedback]);
 
   const handleFormatRef = React.useRef(handleFormat);
   handleFormatRef.current = handleFormat;
@@ -793,7 +842,8 @@ function EditorSurface({
             const diag = parseJsonDiagnostic(view.state.doc.toString());
             if (!diag) return [];
             const docLen = view.state.doc.length;
-            const from = Math.max(0, Math.min(diag.offset, docLen));
+            const rawFrom = Math.max(0, Math.min(diag.offset, docLen));
+            const from = docLen > 0 && rawFrom === docLen ? docLen - 1 : rawFrom;
             const to = Math.min(from + 1, docLen);
             return [{ from, to, severity: "error", message: diag.message }];
           },
@@ -839,12 +889,48 @@ function EditorSurface({
   const effectiveViewMode: EditorViewMode =
     language === "markdown" ? viewMode : "source";
 
+  React.useEffect(() => {
+    if (effectiveViewMode === "preview") {
+      if (ownViewRef.current && activeViewRef.current === ownViewRef.current) {
+        activeViewRef.current = null;
+      }
+      ownViewRef.current = null;
+      setSearchPanel(null);
+    }
+  }, [effectiveViewMode, activeViewRef]);
+
+  const basicSetupOptions = React.useMemo(
+    () => ({
+      lineNumbers: true,
+      foldGutter: false,
+      foldKeymap: true,
+      highlightActiveLine: !readOnly,
+      highlightActiveLineGutter: !readOnly,
+      bracketMatching: true,
+      closeBrackets: true,
+      closeBracketsKeymap: true,
+      highlightSelectionMatches: true,
+      syntaxHighlighting: false,
+      autocompletion: false,
+      completionKeymap: false,
+      searchKeymap: false,
+    }),
+    [readOnly],
+  );
+
+  const handleCodeMirrorChange = React.useCallback((val: string) => {
+    if (!readOnlyRef.current) {
+      onChangeRef.current?.(val);
+    }
+  }, []);
+
   const codeMirrorHeight = isFullscreen ? "100%" : height;
   const codeMirrorMinHeight = isFullscreen ? "100%" : minHeight;
   const codeMirrorMaxHeight = isFullscreen ? "none" : maxHeight;
 
   return (
     <div
+      ref={surfaceRef}
       onKeyDown={(e) => {
         if (
           effectiveViewMode === "preview" &&
@@ -910,12 +996,20 @@ function EditorSurface({
             <CodeMirror
               ref={cmRef}
               value={value}
-              onChange={(val) => {
-                if (!readOnly) onChange?.(val);
-              }}
+              onChange={handleCodeMirrorChange}
               onCreateEditor={(view) => {
                 ownViewRef.current = view;
                 activeViewRef.current = view;
+                if (pendingSearchOpenRef.current) {
+                  const pending = pendingSearchOpenRef.current;
+                  pendingSearchOpenRef.current = null;
+                  queueMicrotask(() => {
+                    if (view.dom.isConnected) {
+                      openSearchWithSelection(view, pending.replace);
+                    }
+                  });
+                }
+                onEditorReadyRef.current?.(view);
               }}
               theme={editorTheme}
               editable={!readOnly}
@@ -925,21 +1019,7 @@ function EditorSurface({
               maxHeight={codeMirrorMaxHeight}
               placeholder={placeholder}
               extensions={extensions}
-              basicSetup={{
-                lineNumbers: true,
-                foldGutter: false,
-                foldKeymap: true,
-                highlightActiveLine: !readOnly,
-                highlightActiveLineGutter: !readOnly,
-                bracketMatching: true,
-                closeBrackets: true,
-                closeBracketsKeymap: true,
-                highlightSelectionMatches: true,
-                syntaxHighlighting: false,
-                autocompletion: false,
-                completionKeymap: true,
-                searchKeymap: false,
-              }}
+              basicSetup={basicSetupOptions}
             />
           </div>
         )}
@@ -960,6 +1040,7 @@ function EditorSurface({
               value={value}
               variables={variables}
               accent={accent}
+              height={isFullscreen ? "100%" : height}
               minHeight={isFullscreen ? "100%" : minHeight}
               maxHeight={isFullscreen ? "none" : maxHeight}
               className={isFullscreen ? "h-full flex-1" : undefined}
@@ -1038,7 +1119,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       (snippet: string) => {
         if (readOnly) return;
         const activeView = activeViewRef.current;
-        if (activeView) {
+        if (activeView && activeView.dom.isConnected) {
           const sel = activeView.state.selection.main;
           activeView.dispatch({
             changes: { from: sel.from, to: sel.to, insert: snippet },
@@ -1066,20 +1147,21 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       [readOnly, fullscreenOpen, fullscreenViewMode, inlineViewMode, language, onChange, value],
     );
 
-    // Flush deferred insertion when switching back from preview-only to source
-    React.useEffect(() => {
+    const flushPendingInsert = React.useCallback((view: EditorView) => {
       const pending = pendingInsertRef.current;
-      const view = activeViewRef.current;
-      if (pending && view) {
+      if (pending && view.dom.isConnected) {
         pendingInsertRef.current = null;
-        const sel = view.state.selection.main;
-        view.dispatch({
-          changes: { from: sel.from, to: sel.to, insert: pending },
-          selection: { anchor: sel.from + pending.length },
+        queueMicrotask(() => {
+          if (!view.dom.isConnected) return;
+          const sel = view.state.selection.main;
+          view.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: pending },
+            selection: { anchor: sel.from + pending.length },
+          });
+          view.focus();
         });
-        view.focus();
       }
-    }, [inlineViewMode, fullscreenViewMode, fullscreenOpen]);
+    }, []);
 
     React.useImperativeHandle(
       ref,
@@ -1138,6 +1220,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
             isDark={isDark}
             fontSize={fontSize}
             activeViewRef={activeViewRef}
+            onEditorReady={flushPendingInsert}
           />
         )}
 
@@ -1171,6 +1254,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               isDark={isDark}
               fontSize={fontSize}
               activeViewRef={activeViewRef}
+              onEditorReady={flushPendingInsert}
             />
           </EditorFullscreenDialog>
         )}

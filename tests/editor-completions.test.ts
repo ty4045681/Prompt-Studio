@@ -91,15 +91,48 @@ describe("completion-sources", () => {
 
     const proseRes = runCompletion(mdSource, "这是正常中文输入", 8, false);
     expect(proseRes).toBeNull();
+
+    // /table snippet must use distinct placeholders for column 1 and column 2
+    const tableOpt = slashRes!.options.find((o) => o.label === "/table");
+    expect(tableOpt).toBeDefined();
+    let nextTableDoc = "";
+    const tableState = EditorState.create({ doc: "/" });
+    const fakeTableView = {
+      state: tableState,
+      dispatch(spec: unknown) {
+        nextTableDoc = tableState.update(spec as never).state.doc.toString();
+      },
+    };
+    if (typeof tableOpt!.apply === "function") {
+      tableOpt!.apply(fakeTableView as never, tableOpt!, slashRes!.from, slashRes!.to ?? 1);
+    }
+    expect(nextTableDoc).toContain("| 内容 1 | 内容 2 |");
   });
 
-  it("provides JSON keyword completions and existing document key suggestions while skipping oversized docs", () => {
+  it("provides JSON keyword completions and existing document key suggestions while skipping strings, values, and oversized docs", () => {
     const jsonSource = createJsonCompletionSource();
     const doc = '{\n  "fence_id": "F1",\n  "fence_type": "commute",\n  "active": t\n}';
     const pos = doc.lastIndexOf("t") + 1;
     const kwRes = runCompletion(jsonSource, doc, pos);
     expect(kwRes).not.toBeNull();
     expect(kwRes!.options.map((o) => o.label)).toContain("true");
+
+    // Must not suggest keywords inside a JSON string value
+    const insideStringDoc = '{\n  "note": "请检查 t"\n}';
+    const insideStringPos = insideStringDoc.indexOf('t"') + 1;
+    expect(runCompletion(jsonSource, insideStringDoc, insideStringPos)).toBeNull();
+
+    // Must not suggest object keys inside a string value after a colon
+    const valueAfterColonDoc = '{\n  "fence_id": "F1",\n  "station_name": "fen"\n}';
+    const valueAfterColonPos = valueAfterColonDoc.indexOf('fen"') + 3;
+    expect(runCompletion(jsonSource, valueAfterColonDoc, valueAfterColonPos)).toBeNull();
+
+    // Handles escaped quotes properly when checking string context
+    const escapedQuoteDoc = '{\n  "label": "a \\"b\\"",\n  "active": t\n}';
+    const escapedPos = escapedQuoteDoc.lastIndexOf("t") + 1;
+    const escapedKwRes = runCompletion(jsonSource, escapedQuoteDoc, escapedPos);
+    expect(escapedKwRes).not.toBeNull();
+    expect(escapedKwRes!.options.map((o) => o.label)).toContain("true");
 
     const keyDoc = '{\n  "fence_id": "F1",\n  "fence_type": "commute",\n  "fen\n}';
     const keyPos = keyDoc.lastIndexOf("fen") + 3;

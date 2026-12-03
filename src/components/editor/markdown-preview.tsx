@@ -4,7 +4,7 @@ import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  extractPreviewVariableKey,
+  createRemarkPromptVariablesPlugin,
   prepareMarkdownForPreview,
   sanitizePreviewUrl,
   type EditorVariableSpec,
@@ -17,6 +17,7 @@ export interface MarkdownPreviewProps {
   value: string;
   variables?: readonly EditorVariableSpec[];
   accent?: "stage1" | "stage2" | "default";
+  height?: string;
   minHeight?: string;
   maxHeight?: string;
   className?: string;
@@ -26,16 +27,31 @@ export function MarkdownPreview({
   value,
   variables,
   accent = "default",
+  height,
   minHeight,
   maxHeight,
   className,
 }: MarkdownPreviewProps) {
   const deferredValue = React.useDeferredValue(value);
+  const hasVariables = Boolean(variables && variables.length > 0);
 
-  const { markdown, sentinelPrefix } = React.useMemo(
-    () => prepareMarkdownForPreview(deferredValue),
-    [deferredValue],
+  const prepared = React.useMemo(
+    () =>
+      hasVariables
+        ? prepareMarkdownForPreview(deferredValue)
+        : { markdown: deferredValue, sentinelPrefix: "", keys: [] as string[] },
+    [deferredValue, hasVariables],
   );
+
+  const remarkPlugins = React.useMemo(() => {
+    if (!hasVariables || prepared.keys.length === 0) {
+      return [remarkGfm];
+    }
+    return [
+      remarkGfm,
+      createRemarkPromptVariablesPlugin(prepared.sentinelPrefix, prepared.keys),
+    ];
+  }, [hasVariables, prepared.sentinelPrefix, prepared.keys]);
 
   const variableMap = React.useMemo(() => {
     if (!variables || variables.length === 0) return null;
@@ -45,9 +61,10 @@ export function MarkdownPreview({
   if (deferredValue.trim().length === 0) {
     return (
       <div
-        style={{ minHeight, maxHeight }}
+        tabIndex={0}
+        style={{ height, minHeight, maxHeight }}
         className={cn(
-          "flex items-center justify-center overflow-auto bg-[var(--editor-bg)] p-4 text-xs text-muted-foreground",
+          "flex items-center justify-center overflow-auto bg-[var(--editor-bg)] p-4 text-xs text-muted-foreground focus:outline-none",
           className,
         )}
       >
@@ -58,18 +75,20 @@ export function MarkdownPreview({
 
   return (
     <div
+      tabIndex={0}
       style={{
+        height,
         minHeight,
         maxHeight,
         fontSize: "var(--editor-font-size, 13px)",
       }}
       className={cn(
-        "overflow-auto bg-[var(--editor-bg)] px-4 py-3 leading-relaxed text-foreground",
+        "overflow-auto bg-[var(--editor-bg)] px-4 py-3 leading-relaxed text-foreground focus:outline-none",
         className,
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={remarkPlugins}
         urlTransform={sanitizePreviewUrl}
         components={{
           h1: ({ children }) => (
@@ -162,16 +181,23 @@ export function MarkdownPreview({
             if (insidePre) {
               return <code className={cn("font-mono", codeClassName)}>{children}</code>;
             }
-
-            const rawText = Array.isArray(children)
-              ? children.join("")
-              : String(children ?? "");
-            const varKey = extractPreviewVariableKey(rawText, sentinelPrefix);
-            if (varKey !== null) {
+            return (
+              <code className="rounded border border-border/70 bg-muted px-1.5 py-0.5 font-mono text-[0.88em] text-foreground">
+                {children}
+              </code>
+            );
+          },
+          span: function PreviewSpan(spanProps) {
+            const { children, ...rest } = spanProps as React.HTMLAttributes<HTMLSpanElement> & {
+              "data-prompt-var"?: string;
+            };
+            const varKey = rest["data-prompt-var"];
+            if (varKey !== undefined && hasVariables) {
               const isKnown = !variableMap || variableMap.has(varKey);
               const label = variableMap?.get(varKey);
               return (
                 <span
+                  data-prompt-var={varKey}
                   title={
                     isKnown
                       ? label
@@ -180,7 +206,7 @@ export function MarkdownPreview({
                       : `未声明变量 {{${varKey}}}`
                   }
                   className={cn(
-                    "mx-0.5 inline-flex items-center rounded-md border px-1.5 py-0.2 font-mono text-[0.88em] font-medium",
+                    "mx-0.5 inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[0.88em] font-medium",
                     !isKnown
                       ? "border-dashed border-amber-500/70 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                       : accent === "stage1"
@@ -190,20 +216,15 @@ export function MarkdownPreview({
                           : "border-primary/35 bg-primary/10 text-primary",
                   )}
                 >
-                  {`{{${varKey}}}`}
+                  {children}
                 </span>
               );
             }
-
-            return (
-              <code className="rounded border border-border/70 bg-muted px-1.5 py-0.5 font-mono text-[0.88em] text-foreground">
-                {children}
-              </code>
-            );
+            return <span {...rest}>{children}</span>;
           },
         }}
       >
-        {markdown}
+        {prepared.markdown}
       </ReactMarkdown>
     </div>
   );

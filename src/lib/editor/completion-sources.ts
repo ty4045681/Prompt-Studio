@@ -96,7 +96,7 @@ const MARKDOWN_SNIPPETS: readonly Completion[] = [
     info: "插入通用围栏代码块",
     type: "text",
   }),
-  snippetCompletion("| ${列 1} | ${列 2} |\n| --- | --- |\n| ${内容} | ${内容} |\n", {
+  snippetCompletion("| ${列 1} | ${列 2} |\n| --- | --- |\n| ${内容 1} | ${内容 2} |\n", {
     label: "/table",
     detail: "Markdown 表格",
     info: "插入 2 列 GFM 表格模板",
@@ -179,6 +179,49 @@ const JSON_KEYWORD_COMPLETIONS: readonly Completion[] = [
   { label: "null", detail: "空值", type: "keyword" },
 ];
 
+type JsonLineContext =
+  | { inString: true; prefix: string; prevNonSpace: string }
+  | { inString: false };
+
+function analyzeJsonLineContext(beforeInLine: string): JsonLineContext {
+  let inString = false;
+  let openQuoteIdx = -1;
+  let i = 0;
+
+  while (i < beforeInLine.length) {
+    const ch = beforeInLine[i];
+    if (ch === "\\" && inString) {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      if (!inString) {
+        inString = true;
+        openQuoteIdx = i;
+      } else {
+        inString = false;
+        openQuoteIdx = -1;
+      }
+    }
+    i += 1;
+  }
+
+  if (!inString || openQuoteIdx === -1) {
+    return { inString: false };
+  }
+
+  const prefix = beforeInLine.slice(openQuoteIdx + 1);
+  let prevNonSpace = "";
+  for (let j = openQuoteIdx - 1; j >= 0; j--) {
+    const ch = beforeInLine[j];
+    if (ch && !/\s/.test(ch)) {
+      prevNonSpace = ch;
+      break;
+    }
+  }
+  return { inString: true, prefix, prevNonSpace };
+}
+
 /**
  * Create a completion source for JSON boolean/null literals and document-existing property keys.
  */
@@ -186,30 +229,33 @@ export function createJsonCompletionSource(): CompletionSource {
   return (context: CompletionContext): CompletionResult | null => {
     const line = context.state.doc.lineAt(context.pos);
     const beforeInLine = line.text.slice(0, context.pos - line.from);
+    const lineCtx = analyzeJsonLineContext(beforeInLine);
 
-    // Inside an unclosed quoted key/string fragment (e.g. `"fen`)
-    const quotedMatch = /"([a-zA-Z0-9_.-]*)$/.exec(beforeInLine);
-    if (quotedMatch) {
-      const quoteCountBefore = (beforeInLine.match(/"/g) ?? []).length;
-      if (quoteCountBefore % 2 === 1) {
-        const prefix = quotedMatch[1] ?? "";
-        const keys = extractJsonDocumentKeys(context.state.doc.toString());
-        const options: Completion[] = keys
-          .filter((k) => k !== prefix)
-          .map((k) => ({
-            label: k,
-            detail: "已有字段名",
-            type: "property",
-          }));
-        if (options.length === 0) {
-          return null;
-        }
-        return {
-          from: context.pos - prefix.length,
-          options,
-          validFor: /^[a-zA-Z0-9_.-]*$/,
-        };
+    if (lineCtx.inString) {
+      // Only suggest object property keys when the opening quote starts a key position (not after `:`)
+      const isKeyPosition =
+        lineCtx.prevNonSpace === "" ||
+        lineCtx.prevNonSpace === "{" ||
+        lineCtx.prevNonSpace === ",";
+      if (!isKeyPosition || !/^[a-zA-Z0-9_.-]*$/.test(lineCtx.prefix)) {
+        return null;
       }
+      const keys = extractJsonDocumentKeys(context.state.doc.toString());
+      const options: Completion[] = keys
+        .filter((k) => k !== lineCtx.prefix)
+        .map((k) => ({
+          label: k,
+          detail: "已有字段名",
+          type: "property",
+        }));
+      if (options.length === 0) {
+        return null;
+      }
+      return {
+        from: context.pos - lineCtx.prefix.length,
+        options,
+        validFor: /^[a-zA-Z0-9_.-]*$/,
+      };
     }
 
     const wordMatch = context.matchBefore(/[a-zA-Z]+$/);

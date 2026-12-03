@@ -39,6 +39,13 @@ describe("json-diagnostics", () => {
     expect(diag2).not.toBeNull();
     expect(diag2!.line).toBe(1);
     expect(diag2!.offset).toBeGreaterThanOrEqual(0);
+
+    const eofBroken = '{\n  "a": 1';
+    const diag3 = parseJsonDiagnostic(eofBroken);
+    expect(diag3).not.toBeNull();
+    expect(diag3!.line).toBeGreaterThanOrEqual(1);
+    expect(diag3!.column).toBeGreaterThanOrEqual(1);
+    expect(diag3!.offset).toBeLessThanOrEqual(eofBroken.length);
   });
 
   it("formats valid JSON with 2-space indentation and rejects invalid JSON with diagnostic", () => {

@@ -11,7 +11,6 @@ export interface TemplateVariableMatch {
 }
 
 const TEMPLATE_VAR_REGEX = /\{\{([a-zA-Z0-9_]+)\}\}/g;
-const ALLOWED_URL_PROTOCOLS = ["#", "/", "https://", "http://"] as const;
 
 /**
  * Scan all `{{var}}` occurrences in text and classify whether each is in `allowedKeys`.
@@ -47,7 +46,30 @@ export function pickSafeSentinelPrefix(source: string, base = "CVAR"): string {
   }
 }
 
-function replaceVariablesInProseLine(line: string, sentinelPrefix: string): string {
+function findExactBacktickClose(line: string, start: number, tickCount: number): number {
+  let i = start;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let run = 1;
+      while (i + run < line.length && line[i + run] === "`") {
+        run += 1;
+      }
+      if (run === tickCount) {
+        return i;
+      }
+      i += run;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
+function replaceVariablesInProseLine(
+  line: string,
+  sentinelPrefix: string,
+  keys: string[],
+): string {
   let out = "";
   let i = 0;
 
@@ -80,8 +102,10 @@ function replaceVariablesInProseLine(line: string, sentinelPrefix: string): stri
       const rest = line.slice(i);
       const varMatch = /^\{\{([a-zA-Z0-9_]+)\}\}/.exec(rest);
       if (varMatch) {
-        const key = varMatch[1];
-        out += `\`${sentinelPrefix}${key}@@\``;
+        const key = varMatch[1] ?? "";
+        const idx = keys.length;
+        keys.push(key);
+        out += `${sentinelPrefix}${idx}ZZ`;
         i += varMatch[0].length;
         continue;
       }
@@ -94,37 +118,20 @@ function replaceVariablesInProseLine(line: string, sentinelPrefix: string): stri
   return out;
 }
 
-function findExactBacktickClose(line: string, start: number, tickCount: number): number {
-  let i = start;
-  while (i < line.length) {
-    if (line[i] === "`") {
-      let run = 1;
-      while (i + run < line.length && line[i + run] === "`") {
-        run += 1;
-      }
-      if (run === tickCount) {
-        return i;
-      }
-      i += run;
-    } else {
-      i += 1;
-    }
-  }
-  return -1;
-}
-
 /**
- * Wrap prose `{{var}}` tokens in sentinel inline-code markers before `react-markdown` parses
- * CommonMark emphasis, preventing multiple snake_case variables on one line from turning into `<em>`.
+ * Replace prose `{{var}}` tokens with backtick-free, underscore-free sentinels before CommonMark
+ * parses emphasis, preventing snake_case variables from turning into `<em>` tags.
  */
 export function prepareMarkdownForPreview(source: string): {
   markdown: string;
   sentinelPrefix: string;
+  keys: string[];
 } {
   const sentinelPrefix = pickSafeSentinelPrefix(source, "CVAR");
   const normalized = source.replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const output: string[] = [];
+  const keys: string[] = [];
 
   let fenceChar: "`" | "~" | null = null;
   let fenceLen = 0;
@@ -135,7 +142,6 @@ export function prepareMarkdownForPreview(source: string): {
       if (openMatch) {
         const marker = openMatch[1];
         const ch = marker[0] as "`" | "~";
-        // Backtick info strings cannot contain another backtick per CommonMark
         const info = line.slice(openMatch[0].length);
         if (ch === "~" || !info.includes("`")) {
           fenceChar = ch;
@@ -144,7 +150,7 @@ export function prepareMarkdownForPreview(source: string): {
           continue;
         }
       }
-      output.push(replaceVariablesInProseLine(line, sentinelPrefix));
+      output.push(replaceVariablesInProseLine(line, sentinelPrefix, keys));
     } else {
       const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
       if (closeRe.test(line)) {
@@ -158,25 +164,107 @@ export function prepareMarkdownForPreview(source: string): {
   return {
     markdown: output.join("\n"),
     sentinelPrefix,
+    keys,
+  };
+}
+
+interface MdastNode {
+  type: string;
+  value?: string;
+  url?: string;
+  children?: MdastNode[];
+  data?: Record<string, unknown>;
+}
+
+/**
+ * Create a lightweight remark plugin that converts sentinel markers in mdast text nodes
+ * into custom `<span data-prompt-var="...">` nodes and restores sentinels inside URLs/code.
+ */
+export function createRemarkPromptVariablesPlugin(
+  sentinelPrefix: string,
+  keys: readonly string[],
+) {
+  const escapedPrefix = sentinelPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sentinelRegex = new RegExp(`${escapedPrefix}(\\d+)ZZ`, "g");
+
+  const restoreString = (input: string): string =>
+    input.replace(sentinelRegex, (full, idxStr: string) => {
+      const key = keys[Number(idxStr)];
+      return key !== undefined ? `{{${key}}}` : full;
+    });
+
+  const transformNode = (node: MdastNode): void => {
+    if (typeof node.url === "string") {
+      node.url = restoreString(node.url);
+    }
+    if (
+      (node.type === "code" || node.type === "inlineCode" || node.type === "html") &&
+      typeof node.value === "string"
+    ) {
+      node.value = restoreString(node.value);
+    }
+    if (!Array.isArray(node.children)) {
+      return;
+    }
+
+    const nextChildren: MdastNode[] = [];
+    for (const child of node.children) {
+      if (child.type === "text" && typeof child.value === "string") {
+        sentinelRegex.lastIndex = 0;
+        let lastIndex = 0;
+        let match: RegExpExecArray | null;
+        let hasMatch = false;
+
+        while ((match = sentinelRegex.exec(child.value)) !== null) {
+          const idx = Number(match[1]);
+          const key = keys[idx];
+          if (key === undefined) {
+            continue;
+          }
+          hasMatch = true;
+          if (match.index > lastIndex) {
+            nextChildren.push({
+              type: "text",
+              value: child.value.slice(lastIndex, match.index),
+            });
+          }
+          nextChildren.push({
+            type: "promptVariable",
+            data: {
+              hName: "span",
+              hProperties: {
+                "data-prompt-var": key,
+              },
+            },
+            children: [{ type: "text", value: `{{${key}}}` }],
+          });
+          lastIndex = match.index + match[0].length;
+        }
+
+        if (!hasMatch) {
+          nextChildren.push(child);
+        } else if (lastIndex < child.value.length) {
+          nextChildren.push({
+            type: "text",
+            value: child.value.slice(lastIndex),
+          });
+        }
+      } else {
+        transformNode(child);
+        nextChildren.push(child);
+      }
+    }
+    node.children = nextChildren;
+  };
+
+  return () => (tree: MdastNode) => {
+    if (keys.length === 0) return;
+    transformNode(tree);
   };
 }
 
 /**
- * Extract the variable key if `codeText` is a sentinel inline-code marker produced by `prepareMarkdownForPreview`.
- */
-export function extractPreviewVariableKey(
-  codeText: string,
-  sentinelPrefix: string,
-): string | null {
-  if (!codeText.startsWith(sentinelPrefix) || !codeText.endsWith("@@")) {
-    return null;
-  }
-  const key = codeText.slice(sentinelPrefix.length, -2);
-  return /^[a-zA-Z0-9_]+$/.test(key) ? key : null;
-}
-
-/**
- * Allow only safe protocols (`https://`, `http://`) and relative/hash links (`/` or `#`).
+ * Allow only safe protocols (`https://`, `http://`) and non-protocol-relative paths (`/` excluding `//`, `/\`, and `#`).
  */
 export function sanitizePreviewUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -184,6 +272,14 @@ export function sanitizePreviewUrl(rawUrl: string): string {
     return "";
   }
   const lower = trimmed.toLowerCase();
-  const isAllowed = ALLOWED_URL_PROTOCOLS.some((prefix) => lower.startsWith(prefix));
-  return isAllowed ? trimmed : "";
+  if (lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("#")) {
+    return trimmed;
+  }
+  if (lower.startsWith("/")) {
+    if (lower.startsWith("//") || lower.startsWith("/\\")) {
+      return "";
+    }
+    return trimmed;
+  }
+  return "";
 }

@@ -34,16 +34,6 @@ export function EditorFullscreenDialog({
         <DialogPrimitive.Overlay className="fixed inset-0 z-[56] bg-slate-950/55 backdrop-blur-[1px] transition-opacity" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          onEscapeKeyDown={(e) => {
-            const target = e.target;
-            if (
-              target instanceof Element &&
-              (target.closest("[data-editor-search-panel]") ||
-                target.closest(".cm-tooltip-autocomplete"))
-            ) {
-              e.preventDefault();
-            }
-          }}
           className="fixed top-1/2 left-1/2 z-[57] flex h-[88vh] w-[94vw] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl focus:outline-none"
         >
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">

@@ -104,6 +104,7 @@ export function EditorSearchPanel({
   const [regexp, setRegexp] = React.useState(initialQuery.regexp);
 
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Sync external pre-filled SearchQuery and focus/select ONLY on explicit open/refocus signal
   React.useEffect(() => {
@@ -173,6 +174,37 @@ export function EditorSearchPanel({
       e.preventDefault();
       e.stopPropagation();
       handleClose();
+      return;
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    const lowerKey = e.key.toLowerCase();
+    if (mod && lowerKey === "f") {
+      e.preventDefault();
+      e.stopPropagation();
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+      return;
+    }
+    if (mod && lowerKey === "h") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!readOnly) {
+        onToggleReplace(true);
+        queueMicrotask(() => {
+          replaceInputRef.current?.focus();
+          replaceInputRef.current?.select();
+        });
+      }
+      return;
+    }
+    if (e.key === "F3" || (mod && lowerKey === "g")) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        findPrevious(view);
+      } else {
+        findNext(view);
+      }
     }
   };
 
@@ -374,6 +406,7 @@ export function EditorSearchPanel({
       {!readOnly && replaceExpanded && (
         <div className="flex flex-wrap items-center gap-1.5 pl-6">
           <input
+            ref={replaceInputRef}
             type="text"
             value={replaceText}
             placeholder="替换为…"

@@ -121,6 +121,25 @@ describe("markdown-formatter", () => {
     expect(errored.ok).toBe(false);
     if (!errored.ok) {
       expect(errored.code).toBe("FORMAT_ERROR");
+      expect(errored.message).toBe("格式化失败，已保留原文");
     }
+  });
+
+  it("handles leading newline at position 0 without inverted range and composes italic inside bold", () => {
+    const leadingNewlineEdit = applyMarkdownCommand("\nhello", 0, 0, "h2");
+    expect(leadingNewlineEdit.from).toBe(0);
+    expect(leadingNewlineEdit.to).toBe(0);
+    expect(leadingNewlineEdit.from).toBeLessThanOrEqual(leadingNewlineEdit.to);
+    expect(applyResult("\nhello", 0, 0, "h2").nextDoc).toBe("## \nhello");
+
+    const boldThenItalic = applyResult("**hello**", 2, 7, "italic");
+    expect(boldThenItalic.nextDoc).toBe("***hello***");
+    const unwrapItalic = applyResult(
+      boldThenItalic.nextDoc,
+      boldThenItalic.selectionFrom,
+      boldThenItalic.selectionTo,
+      "italic",
+    );
+    expect(unwrapItalic.nextDoc).toBe("**hello**");
   });
 });
