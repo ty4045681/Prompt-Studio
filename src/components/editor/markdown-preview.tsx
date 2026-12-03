@@ -22,6 +22,15 @@ export interface MarkdownPreviewProps {
   maxHeight?: string;
   fillHeight?: boolean;
   className?: string;
+  scrollContainerRef?: React.Ref<HTMLDivElement>;
+  onScroll?: React.UIEventHandler<HTMLDivElement>;
+}
+
+function getSourceLine(
+  node?: { position?: { start?: { line?: number } } },
+): number | undefined {
+  const line = node?.position?.start?.line;
+  return typeof line === "number" && Number.isFinite(line) && line >= 1 ? line : undefined;
 }
 
 export function MarkdownPreview({
@@ -33,6 +42,8 @@ export function MarkdownPreview({
   maxHeight,
   fillHeight = false,
   className,
+  scrollContainerRef,
+  onScroll,
 }: MarkdownPreviewProps) {
   const deferredValue = React.useDeferredValue(value);
   const hasVariables = Boolean(variables && variables.length > 0);
@@ -63,6 +74,8 @@ export function MarkdownPreview({
   if (deferredValue.trim().length === 0) {
     return (
       <div
+        ref={scrollContainerRef}
+        onScroll={onScroll}
         tabIndex={0}
         style={fillHeight ? undefined : { height, minHeight, maxHeight }}
         className={cn(
@@ -78,6 +91,8 @@ export function MarkdownPreview({
 
   return (
     <div
+      ref={scrollContainerRef}
+      onScroll={onScroll}
       tabIndex={0}
       style={
         fillHeight
@@ -99,50 +114,79 @@ export function MarkdownPreview({
         remarkPlugins={remarkPlugins}
         urlTransform={sanitizePreviewUrl}
         components={{
-          h1: ({ children }) => (
-            <h1 className="mt-4 mb-2 border-b border-border pb-1.5 text-[1.25em] font-bold tracking-tight first:mt-0">
+          h1: ({ node, children }) => (
+            <h1
+              data-source-line={getSourceLine(node)}
+              className="mt-4 mb-2 border-b border-border pb-1.5 text-[1.25em] font-bold tracking-tight first:mt-0"
+            >
               {children}
             </h1>
           ),
-          h2: ({ children }) => (
-            <h2 className="mt-3.5 mb-1.5 text-[1.12em] font-semibold tracking-tight first:mt-0">
+          h2: ({ node, children }) => (
+            <h2
+              data-source-line={getSourceLine(node)}
+              className="mt-3.5 mb-1.5 text-[1.12em] font-semibold tracking-tight first:mt-0"
+            >
               {children}
             </h2>
           ),
-          h3: ({ children }) => (
-            <h3 className="mt-3 mb-1 text-[1.02em] font-semibold first:mt-0">
+          h3: ({ node, children }) => (
+            <h3
+              data-source-line={getSourceLine(node)}
+              className="mt-3 mb-1 text-[1.02em] font-semibold first:mt-0"
+            >
               {children}
             </h3>
           ),
-          h4: ({ children }) => (
-            <h4 className="mt-2.5 mb-1 text-[0.95em] font-semibold first:mt-0">
+          h4: ({ node, children }) => (
+            <h4
+              data-source-line={getSourceLine(node)}
+              className="mt-2.5 mb-1 text-[0.95em] font-semibold first:mt-0"
+            >
               {children}
             </h4>
           ),
-          p: ({ children }) => (
-            <p className="my-2 whitespace-pre-wrap break-words first:mt-0 last:mb-0">
+          p: ({ node, children }) => (
+            <p
+              data-source-line={getSourceLine(node)}
+              className="my-2 whitespace-pre-wrap break-words first:mt-0 last:mb-0"
+            >
               {children}
             </p>
           ),
-          ul: ({ children }) => (
-            <ul className="my-2 list-disc space-y-1 pl-5 first:mt-0 last:mb-0">
+          ul: ({ node, children }) => (
+            <ul
+              data-source-line={getSourceLine(node)}
+              className="my-2 list-disc space-y-1 pl-5 first:mt-0 last:mb-0"
+            >
               {children}
             </ul>
           ),
-          ol: ({ children }) => (
-            <ol className="my-2 list-decimal space-y-1 pl-5 first:mt-0 last:mb-0">
+          ol: ({ node, children }) => (
+            <ol
+              data-source-line={getSourceLine(node)}
+              className="my-2 list-decimal space-y-1 pl-5 first:mt-0 last:mb-0"
+            >
               {children}
             </ol>
           ),
           li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-          blockquote: ({ children }) => (
-            <blockquote className="my-2.5 rounded-r-md border-l-3 border-primary/50 bg-muted/45 px-3 py-1.5 text-muted-foreground">
+          blockquote: ({ node, children }) => (
+            <blockquote
+              data-source-line={getSourceLine(node)}
+              className="my-2.5 rounded-r-md border-l-3 border-primary/50 bg-muted/45 px-3 py-1.5 text-muted-foreground"
+            >
               {children}
             </blockquote>
           ),
-          hr: () => <hr className="my-3 border-border" />,
-          table: ({ children }) => (
-            <div className="my-2.5 overflow-x-auto rounded-lg border border-border">
+          hr: ({ node }) => (
+            <hr data-source-line={getSourceLine(node)} className="my-3 border-border" />
+          ),
+          table: ({ node, children }) => (
+            <div
+              data-source-line={getSourceLine(node)}
+              className="my-2.5 overflow-x-auto rounded-lg border border-border"
+            >
               <table className="w-full border-collapse text-left text-[0.92em]">
                 {children}
               </table>
@@ -177,9 +221,12 @@ export function MarkdownPreview({
               </a>
             );
           },
-          pre: ({ children }) => (
+          pre: ({ node, children }) => (
             <InPreBlockContext.Provider value={true}>
-              <pre className="my-2.5 overflow-x-auto rounded-lg border border-border bg-muted/65 p-3 font-mono text-[0.9em] leading-relaxed text-foreground">
+              <pre
+                data-source-line={getSourceLine(node)}
+                className="my-2.5 overflow-x-auto rounded-lg border border-border bg-muted/65 p-3 font-mono text-[0.9em] leading-relaxed text-foreground"
+              >
                 {children}
               </pre>
             </InPreBlockContext.Provider>
@@ -196,7 +243,8 @@ export function MarkdownPreview({
             );
           },
           span: function PreviewSpan(spanProps) {
-            const { children, ...rest } = spanProps as React.HTMLAttributes<HTMLSpanElement> & {
+            const { children, node: _node, ...rest } = spanProps as React.HTMLAttributes<HTMLSpanElement> & {
+              node?: unknown;
               "data-prompt-var"?: string;
             };
             const varKey = rest["data-prompt-var"];

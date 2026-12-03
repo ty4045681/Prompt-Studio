@@ -64,6 +64,12 @@ import {
   type MarkdownToolbarCommand,
 } from "@/lib/editor/markdown-formatter";
 import {
+  mapPreviewScrollTopToSourceLine,
+  mapSourceLineToPreviewScrollTop,
+  normalizeScrollAnchors,
+  type ScrollAnchor,
+} from "@/lib/editor/scroll-sync";
+import {
   scanTemplateVariables,
   type EditorVariableSpec,
 } from "@/lib/editor/variable-highlight";
@@ -429,6 +435,99 @@ export function createPromptVariableHighlightExtension(
   );
 }
 
+const SCROLL_SYNC_LOCK_MS = 100;
+const SCROLL_SYNC_BOTTOM_EPSILON_PX = 2;
+
+function collectPreviewAnchors(previewEl: HTMLElement): ScrollAnchor[] {
+  const containerRect = previewEl.getBoundingClientRect();
+  const nodes = previewEl.querySelectorAll<HTMLElement>("[data-source-line]");
+  const raw: ScrollAnchor[] = [];
+  for (const el of nodes) {
+    const lineAttr = el.getAttribute("data-source-line");
+    if (!lineAttr) continue;
+    const sourceLine = Number(lineAttr);
+    if (!Number.isFinite(sourceLine) || sourceLine < 1) continue;
+    const elRect = el.getBoundingClientRect();
+    const previewTop = Math.max(0, elRect.top - containerRect.top + previewEl.scrollTop);
+    raw.push({ sourceLine, previewTop });
+  }
+  return normalizeScrollAnchors(raw);
+}
+
+function computePreviewTargetScrollTop(
+  view: EditorView,
+  previewEl: HTMLElement,
+): number | null {
+  if (previewEl.clientHeight <= 0) return null;
+  const previewMaxScroll = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+  if (previewMaxScroll <= 0) return null;
+
+  const scrollDOM = view.scrollDOM;
+  const editorMaxScroll = Math.max(0, scrollDOM.scrollHeight - scrollDOM.clientHeight);
+  if (scrollDOM.scrollTop <= 0) {
+    return 0;
+  }
+  if (
+    editorMaxScroll > 0 &&
+    scrollDOM.scrollTop + scrollDOM.clientHeight >=
+      scrollDOM.scrollHeight - SCROLL_SYNC_BOTTOM_EPSILON_PX
+  ) {
+    return previewMaxScroll;
+  }
+
+  const totalLines = Math.max(1, view.state.doc.lines);
+  const docY = Math.max(0, scrollDOM.scrollTop - view.documentPadding.top);
+  const block = view.lineBlockAtHeight(docY);
+  const clampedPos = Math.min(Math.max(0, block.from), view.state.doc.length);
+  const line = view.state.doc.lineAt(clampedPos);
+  const fraction =
+    block.height > 0 ? Math.min(1, Math.max(0, (docY - block.top) / block.height)) : 0;
+  const sourceLine = Math.min(totalLines, Math.max(1, line.number + fraction));
+  const anchors = collectPreviewAnchors(previewEl);
+  return mapSourceLineToPreviewScrollTop(sourceLine, totalLines, anchors, previewMaxScroll);
+}
+
+function computeEditorTargetScrollTop(
+  view: EditorView,
+  previewEl: HTMLElement,
+): number | null {
+  const scrollDOM = view.scrollDOM;
+  if (scrollDOM.clientHeight <= 0) return null;
+  const editorMaxScroll = Math.max(0, scrollDOM.scrollHeight - scrollDOM.clientHeight);
+  if (editorMaxScroll <= 0) return null;
+
+  const previewMaxScroll = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+  if (previewEl.scrollTop <= 0) {
+    return 0;
+  }
+  if (
+    previewMaxScroll > 0 &&
+    previewEl.scrollTop + previewEl.clientHeight >=
+      previewEl.scrollHeight - SCROLL_SYNC_BOTTOM_EPSILON_PX
+  ) {
+    return editorMaxScroll;
+  }
+
+  const totalLines = Math.max(1, view.state.doc.lines);
+  const anchors = collectPreviewAnchors(previewEl);
+  const sourceLine = mapPreviewScrollTopToSourceLine(
+    previewEl.scrollTop,
+    previewMaxScroll,
+    totalLines,
+    anchors,
+  );
+  if (sourceLine <= 1) {
+    return 0;
+  }
+
+  const floorLine = Math.min(totalLines, Math.max(1, Math.floor(sourceLine)));
+  const fraction = Math.min(1, Math.max(0, sourceLine - floorLine));
+  const line = view.state.doc.line(floorLine);
+  const block = view.lineBlockAt(line.from);
+  const rawTop = block.top + fraction * block.height + view.documentPadding.top;
+  return Math.min(editorMaxScroll, Math.max(0, rawTop));
+}
+
 interface EditorSurfaceProps {
   value: string;
   onChange?: (val: string) => void;
@@ -481,6 +580,12 @@ function EditorSurface({
   const surfaceRef = React.useRef<HTMLDivElement | null>(null);
   const cmRef = React.useRef<ReactCodeMirrorRef | null>(null);
   const ownViewRef = React.useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = React.useState<EditorView | null>(null);
+  const previewScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const activeScrollSourceRef = React.useRef<"editor" | "preview" | null>(null);
+  const scrollLockTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRafRef = React.useRef<number | null>(null);
+  const wasSplitActiveRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const readOnlyRef = React.useRef(readOnly);
   readOnlyRef.current = readOnly;
@@ -505,10 +610,36 @@ function EditorSurface({
   const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSearchOpenRef = React.useRef<{ replace: boolean } | null>(null);
 
+  const clearScrollSyncHandles = React.useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    if (scrollLockTimerRef.current !== null) {
+      clearTimeout(scrollLockTimerRef.current);
+      scrollLockTimerRef.current = null;
+    }
+    activeScrollSourceRef.current = null;
+  }, []);
+
+  const acquireScrollLock = React.useCallback((source: "editor" | "preview") => {
+    activeScrollSourceRef.current = source;
+    if (scrollLockTimerRef.current !== null) {
+      clearTimeout(scrollLockTimerRef.current);
+    }
+    scrollLockTimerRef.current = setTimeout(() => {
+      if (activeScrollSourceRef.current === source) {
+        activeScrollSourceRef.current = null;
+      }
+      scrollLockTimerRef.current = null;
+    }, SCROLL_SYNC_LOCK_MS);
+  }, []);
+
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearScrollSyncHandles();
       if (feedbackTimerRef.current) {
         clearTimeout(feedbackTimerRef.current);
       }
@@ -517,7 +648,7 @@ function EditorSurface({
       }
       ownViewRef.current = null;
     };
-  }, [activeViewRef]);
+  }, [activeViewRef, clearScrollSyncHandles]);
 
   React.useEffect(() => {
     cmRef.current?.view?.requestMeasure();
@@ -898,9 +1029,116 @@ function EditorSurface({
         activeViewRef.current = null;
       }
       ownViewRef.current = null;
+      setEditorView(null);
       setSearchPanel(null);
     }
   }, [effectiveViewMode, activeViewRef]);
+
+  const applySyncToPassivePane = React.useCallback(
+    (source: "editor" | "preview", view: EditorView, previewEl: HTMLElement) => {
+      const targetTop =
+        source === "editor"
+          ? computePreviewTargetScrollTop(view, previewEl)
+          : computeEditorTargetScrollTop(view, previewEl);
+      if (targetTop === null) return;
+      const passiveEl = source === "editor" ? previewEl : view.scrollDOM;
+      if (Math.abs(passiveEl.scrollTop - targetTop) >= 0.5) {
+        acquireScrollLock(source);
+        passiveEl.scrollTop = targetTop;
+      }
+    },
+    [acquireScrollLock],
+  );
+
+  const scheduleScrollSync = React.useCallback(
+    (source: "editor" | "preview") => {
+      if (effectiveViewMode !== "split" || !mountedRef.current) {
+        return;
+      }
+      const opposite = source === "editor" ? "preview" : "editor";
+      if (activeScrollSourceRef.current === opposite) {
+        return;
+      }
+      const view = ownViewRef.current ?? cmRef.current?.view;
+      const previewEl = previewScrollRef.current;
+      if (!view || !previewEl || !view.dom.isConnected) {
+        return;
+      }
+      acquireScrollLock(source);
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (
+          !mountedRef.current ||
+          activeScrollSourceRef.current !== source ||
+          !view.dom.isConnected
+        ) {
+          return;
+        }
+        const currentPreviewEl = previewScrollRef.current;
+        if (!currentPreviewEl) return;
+        applySyncToPassivePane(source, view, currentPreviewEl);
+      });
+    },
+    [effectiveViewMode, acquireScrollLock, applySyncToPassivePane],
+  );
+
+  const handlePreviewScroll = React.useCallback(() => {
+    scheduleScrollSync("preview");
+  }, [scheduleScrollSync]);
+
+  React.useEffect(() => {
+    if (effectiveViewMode !== "split") {
+      wasSplitActiveRef.current = false;
+      clearScrollSyncHandles();
+      return;
+    }
+
+    const view = editorView ?? ownViewRef.current;
+    if (!view || !view.dom.isConnected) {
+      return;
+    }
+
+    const onEditorScroll = () => {
+      scheduleScrollSync("editor");
+    };
+
+    const scrollDOM = view.scrollDOM;
+    scrollDOM.addEventListener("scroll", onEditorScroll, { passive: true });
+
+    if (!wasSplitActiveRef.current) {
+      wasSplitActiveRef.current = true;
+      if (activeScrollSourceRef.current !== "preview") {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+        }
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          const previewEl = previewScrollRef.current;
+          if (!mountedRef.current || !previewEl || !view.dom.isConnected) {
+            return;
+          }
+          if (activeScrollSourceRef.current === "preview") {
+            return;
+          }
+          applySyncToPassivePane("editor", view, previewEl);
+        });
+      }
+    }
+
+    return () => {
+      scrollDOM.removeEventListener("scroll", onEditorScroll);
+      clearScrollSyncHandles();
+    };
+  }, [
+    effectiveViewMode,
+    editorView,
+    applySyncToPassivePane,
+    clearScrollSyncHandles,
+    scheduleScrollSync,
+  ]);
 
   const basicSetupOptions = React.useMemo(
     () => ({
@@ -1011,6 +1249,7 @@ function EditorSurface({
               onCreateEditor={(view) => {
                 ownViewRef.current = view;
                 activeViewRef.current = view;
+                setEditorView(view);
                 if (pendingSearchOpenRef.current) {
                   const pending = pendingSearchOpenRef.current;
                   pendingSearchOpenRef.current = null;
@@ -1058,6 +1297,8 @@ function EditorSurface({
               maxHeight={isFullscreen ? "none" : fillInline ? undefined : maxHeight}
               fillHeight={fillInline}
               className={isFullscreen ? "h-full flex-1" : undefined}
+              scrollContainerRef={previewScrollRef}
+              onScroll={effectiveViewMode === "split" ? handlePreviewScroll : undefined}
             />
           </div>
         )}
