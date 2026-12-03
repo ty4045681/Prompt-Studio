@@ -2,6 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { SQLITE_BUSY_TIMEOUT_MS } from "@/lib/constants";
+import {
+  DEFAULT_MODEL_PARAMS,
+  generateSlotId,
+  sanitizeModelParams,
+  type ModelCallParams,
+} from "@/lib/model-params";
 import { AppError } from "@/shared/errors";
 
 export function loadNodeSqlite(): typeof import("node:sqlite") {
@@ -207,6 +213,192 @@ function migrateLegacyExperimentsIfNeeded(db: DatabaseSyncType): void {
       // ignore pragma restore error
     }
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function toLegacyTempParams(rawTemp: unknown): ModelCallParams {
+  if (typeof rawTemp === "number" && Number.isFinite(rawTemp)) {
+    const clean = sanitizeModelParams({ temperature: rawTemp });
+    if (clean.temperature !== undefined) {
+      return clean;
+    }
+  }
+  return { ...DEFAULT_MODEL_PARAMS };
+}
+
+function rebuildExperimentRunsForV2(db: DatabaseSyncType): void {
+  const cols = getTableColumns(db, "experiment_runs");
+  if (cols.length === 0 || cols.includes("params_json")) {
+    return;
+  }
+
+  const paramsExpr = cols.includes("temperature")
+    ? "CASE WHEN temperature IS NULL THEN '{}' ELSE json_object('temperature', temperature) END"
+    : "'{}'";
+
+  db.exec(`
+    CREATE TABLE experiment_runs_v2 (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL,
+      group_hash TEXT NOT NULL,
+      tenant_id TEXT NOT NULL DEFAULT 'default',
+      created_by TEXT NOT NULL DEFAULT 'local',
+      provider_id TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      params_json TEXT NOT NULL,
+      stage1_model TEXT NOT NULL,
+      stage2_output_json TEXT NOT NULL,
+      rendered_prompt_json TEXT NOT NULL,
+      raw_response TEXT NOT NULL,
+      latency_ms INTEGER NOT NULL,
+      usage_json TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (group_id) REFERENCES comparison_groups(id) ON DELETE CASCADE
+    );
+
+    INSERT INTO experiment_runs_v2 (
+      id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
+      params_json, stage1_model, stage2_output_json, rendered_prompt_json,
+      raw_response, latency_ms, usage_json, created_at
+    )
+    SELECT
+      id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
+      ${paramsExpr}, stage1_model, stage2_output_json, rendered_prompt_json,
+      raw_response, latency_ms, usage_json, created_at
+    FROM experiment_runs;
+
+    DROP TABLE experiment_runs;
+    ALTER TABLE experiment_runs_v2 RENAME TO experiment_runs;
+    CREATE INDEX IF NOT EXISTS idx_runs_group_created
+      ON experiment_runs (group_id, created_at ASC);
+  `);
+}
+
+function migrateWorkspaceStatePayloadV1ToV2(rawJson: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!isPlainRecord(parsed)) {
+    return null;
+  }
+
+  const hasLegacyKeys =
+    "stage1Temp" in parsed ||
+    "stage2Temp" in parsed ||
+    "stage2MultiTargets" in parsed;
+  const missingNewKeys =
+    !isPlainRecord(parsed.stage1Params) ||
+    !isPlainRecord(parsed.stage2SingleParams) ||
+    !Array.isArray(parsed.stage2ParallelSlots);
+
+  if (!hasLegacyKeys && !missingNewKeys) {
+    return null;
+  }
+
+  const stage1Params = isPlainRecord(parsed.stage1Params)
+    ? sanitizeModelParams(parsed.stage1Params as Partial<ModelCallParams>)
+    : toLegacyTempParams(parsed.stage1Temp);
+
+  const stage2SingleParams = isPlainRecord(parsed.stage2SingleParams)
+    ? sanitizeModelParams(parsed.stage2SingleParams as Partial<ModelCallParams>)
+    : toLegacyTempParams(parsed.stage2Temp);
+
+  let stage2ParallelSlots: Array<Record<string, unknown>>;
+  if (Array.isArray(parsed.stage2ParallelSlots)) {
+    stage2ParallelSlots = parsed.stage2ParallelSlots
+      .filter(isPlainRecord)
+      .map((slot) => ({
+        ...slot,
+        slotId:
+          typeof slot.slotId === "string" && slot.slotId.trim().length > 0
+            ? slot.slotId
+            : generateSlotId(),
+        params: isPlainRecord(slot.params)
+          ? sanitizeModelParams(slot.params as Partial<ModelCallParams>)
+          : { ...stage2SingleParams },
+      }));
+  } else if (Array.isArray(parsed.stage2MultiTargets)) {
+    stage2ParallelSlots = parsed.stage2MultiTargets
+      .filter(
+        (t): t is { providerId: string; modelId: string } =>
+          isPlainRecord(t) &&
+          typeof t.providerId === "string" &&
+          t.providerId.trim().length > 0 &&
+          typeof t.modelId === "string" &&
+          t.modelId.trim().length > 0,
+      )
+      .map((t) => ({
+        slotId: generateSlotId(),
+        providerId: t.providerId,
+        modelId: t.modelId,
+        params: { ...stage2SingleParams },
+      }));
+  } else {
+    stage2ParallelSlots = [];
+  }
+
+  const next: Record<string, unknown> = {
+    ...parsed,
+    stage1Params,
+    stage2SingleParams,
+    stage2ParallelSlots,
+  };
+  delete next.stage1Temp;
+  delete next.stage2Temp;
+  delete next.stage2MultiTargets;
+
+  return JSON.stringify(next);
+}
+
+function migrateBranchDraftRuntimeV1ToV2(rawJson: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!isPlainRecord(parsed)) {
+    return null;
+  }
+
+  let changed = false;
+  const next: Record<string, unknown> = { ...parsed };
+
+  if (isPlainRecord(parsed.stage1Result) && !isPlainRecord(parsed.stage1Result.params)) {
+    next.stage1Result = {
+      ...parsed.stage1Result,
+      params: {},
+    };
+    changed = true;
+  }
+
+  if (Array.isArray(parsed.stage2Runs)) {
+    let runsChanged = false;
+    const nextRuns = parsed.stage2Runs.map((run) => {
+      if (!isPlainRecord(run)) return run;
+      const needsSlotId = typeof run.slotId !== "string" || run.slotId.trim().length === 0;
+      const needsParams = !isPlainRecord(run.params);
+      if (!needsSlotId && !needsParams) return run;
+      runsChanged = true;
+      return {
+        ...run,
+        ...(needsSlotId ? { slotId: generateSlotId() } : {}),
+        ...(needsParams ? { params: {} } : {}),
+      };
+    });
+    if (runsChanged) {
+      next.stage2Runs = nextRuns;
+      changed = true;
+    }
+  }
+
+  return changed ? JSON.stringify(next) : null;
 }
 
 export function runMigrations(db: DatabaseSyncType): void {
@@ -456,5 +648,62 @@ export function runMigrations(db: DatabaseSyncType): void {
         VALUES (1, '${new Date().toISOString()}');
       `);
     });
+  }
+
+  if (!applied.has(2)) {
+    db.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      const mgr = new SqliteDatabaseManager(db);
+      mgr.runInWriteTransaction(() => {
+        const alreadyApplied = db
+          .prepare("SELECT 1 FROM schema_migrations WHERE version = 2")
+          .get();
+        if (alreadyApplied) return;
+
+        rebuildExperimentRunsForV2(db);
+
+        const wsRows = db
+          .prepare("SELECT user_id, state_json FROM user_workspace_states")
+          .all() as Array<{ user_id: string; state_json: string }>;
+        const updateWsStmt = db.prepare(
+          "UPDATE user_workspace_states SET state_json = ? WHERE user_id = ?",
+        );
+        for (const row of wsRows) {
+          const migrated = migrateWorkspaceStatePayloadV1ToV2(row.state_json);
+          if (migrated !== null) {
+            updateWsStmt.run(migrated, row.user_id);
+          }
+        }
+
+        const draftRows = db
+          .prepare(
+            "SELECT user_id, branch_name, runtime_state_json FROM user_branch_drafts WHERE runtime_state_json IS NOT NULL",
+          )
+          .all() as Array<{
+          user_id: string;
+          branch_name: string;
+          runtime_state_json: string;
+        }>;
+        const updateDraftStmt = db.prepare(
+          "UPDATE user_branch_drafts SET runtime_state_json = ? WHERE user_id = ? AND branch_name = ?",
+        );
+        for (const row of draftRows) {
+          const migrated = migrateBranchDraftRuntimeV1ToV2(row.runtime_state_json);
+          if (migrated !== null) {
+            updateDraftStmt.run(migrated, row.user_id, row.branch_name);
+          }
+        }
+
+        db.prepare(
+          "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)",
+        ).run(new Date().toISOString());
+      });
+    } finally {
+      try {
+        db.exec("PRAGMA foreign_keys = ON;");
+      } catch {
+        // ignore pragma restore error
+      }
+    }
   }
 }

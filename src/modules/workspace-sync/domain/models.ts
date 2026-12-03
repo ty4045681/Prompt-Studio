@@ -1,5 +1,5 @@
-import { DEFAULT_TEMPERATURE } from "@/lib/constants";
-import type { ModelTarget, ProviderId } from "@/types/studio";
+import { DEFAULT_MODEL_PARAMS, type ModelCallParams } from "@/lib/model-params";
+import type { ModelTarget, ProviderId, Stage2RunSlot } from "@/types/studio";
 
 export const ONBOARDING_TOUR_VERSION = 1;
 
@@ -41,12 +41,12 @@ export interface GlobalWorkspaceStatePayload {
   activeBranch: string;
   revision: number;
   stage1Target: ModelTarget | null;
-  stage1Temp: number;
+  stage1Params: ModelCallParams;
   stage1Collapsed: boolean;
   stage2ParallelMode: boolean;
   stage2SingleTarget: ModelTarget | null;
-  stage2MultiTargets: ModelTarget[];
-  stage2Temp: number;
+  stage2ParallelSlots: Stage2RunSlot[];
+  stage2SingleParams: ModelCallParams;
   stage2Collapsed: boolean;
   comparisonUi: {
     selectedGroupId: string | null;
@@ -85,12 +85,12 @@ export function createDefaultGlobalWorkspaceState(
     activeBranch,
     revision: 1,
     stage1Target: null,
-    stage1Temp: DEFAULT_TEMPERATURE,
+    stage1Params: { ...DEFAULT_MODEL_PARAMS },
     stage1Collapsed: false,
     stage2ParallelMode: false,
     stage2SingleTarget: null,
-    stage2MultiTargets: [],
-    stage2Temp: DEFAULT_TEMPERATURE,
+    stage2ParallelSlots: [],
+    stage2SingleParams: { ...DEFAULT_MODEL_PARAMS },
     stage2Collapsed: false,
     comparisonUi: {
       selectedGroupId: null,

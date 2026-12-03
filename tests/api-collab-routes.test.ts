@@ -143,11 +143,16 @@ describe("collaboration API routes", () => {
         cookie: cookie2,
         body: {
           expectedRevision: boot2Json.workspaceState.revision,
-          state: { ...boot2Json.workspaceState, stage1Temp: 0.6 },
+          state: { ...boot2Json.workspaceState, stage1Params: { temperature: 0.6 } },
         },
       }),
     );
     expect(saveRes.status).toBe(200);
+    const saveJson = await saveRes.json();
+    expect(saveJson.workspaceState.stage1Params).toEqual({ temperature: 0.6 });
+    expect("stage1Temp" in saveJson.workspaceState).toBe(false);
+    expect("stage2Temp" in saveJson.workspaceState).toBe(false);
+    expect("stage2MultiTargets" in saveJson.workspaceState).toBe(false);
 
     const hbRes = await postHeartbeat(
       makeReq("http://localhost/api/auth/heartbeat", { method: "POST", cookie: cookie2 }),

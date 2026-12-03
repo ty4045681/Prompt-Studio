@@ -204,7 +204,7 @@ export interface ExperimentRun {
   createdBy: string;
   providerId: ProviderId;
   modelId: string;
-  temperature: number;
+  params: ModelCallParams;
   stage1Model: string;
   stage2Output: Stage2Output;
   renderedPrompt: RenderedPrompt;
@@ -235,7 +235,7 @@ export interface ComparisonGroup {
 }
 
 export interface PromptBundle {
-  bundleVersion: "1.0";
+  bundleVersion: "2.0";
   groupHash: string;
   title: string;
   lifecycleStatus: LifecycleStatus;
@@ -251,7 +251,7 @@ export interface PromptBundle {
     id: string;
     providerId: ProviderId;
     modelId: string;
-    temperature: number;
+    params: ModelCallParams;
     stage1Model: string;
     stage2Output: Stage2Output;
     latencyMs: number;
@@ -361,7 +361,7 @@ export const SaveExperimentRequestSchema = z.object({
       z.object({
         providerId: ProviderIdSchema,
         modelId: z.string().trim().min(1),
-        temperature: z.number().min(0).max(1.5),
+        params: ModelCallParamsSchema,
         stage1Model: z.string().trim().min(1),
         stage2Output: Stage2OutputSchema,
         renderedPrompt: z.object({

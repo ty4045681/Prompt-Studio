@@ -72,7 +72,7 @@ describe("experiment-repository", () => {
           {
             providerId: "openai",
             modelId: "gpt-4.1",
-            temperature: 0.2,
+            params: { temperature: 0.2 },
             stage1Model: "openai:gpt-4.1",
             stage2Output: sampleStage2Out,
             renderedPrompt: {
@@ -100,7 +100,7 @@ describe("experiment-repository", () => {
           {
             providerId: "deepseek",
             modelId: "deepseek-chat",
-            temperature: 0.2,
+            params: { temperature: 0.2 },
             stage1Model: "openai:gpt-4.1",
             stage2Output: { ...sampleStage2Out, card_title: "DeepSeek 标题" },
             renderedPrompt: {
@@ -146,7 +146,7 @@ describe("experiment-repository", () => {
           {
             providerId: "qwen",
             modelId: "qwen-max",
-            temperature: 0.2,
+            params: { temperature: 0.2, reasoningEffort: "high" },
             stage1Model: "qwen:qwen-max",
             stage2Output: {
               ...sampleStage2Out,
@@ -173,17 +173,21 @@ describe("experiment-repository", () => {
     );
 
     const group = (await repo.getGroup("default", hash))!;
+    expect(group.runs[0].params).toEqual({ temperature: 0.2, reasoningEffort: "high" });
     const csv = formatComparisonCsv(group);
     expect(csv.startsWith("\uFEFF")).toBe(true);
+    expect(csv).toContain("Stage 2 模型,调用参数,Stage 1 模型");
+    expect(csv).toContain("T=0.2 · 思考:high");
     expect(csv).toContain("输入Tokens,推理Tokens,输出Tokens,总Tokens");
     expect(csv).toContain(",10,15,10,35,");
     expect(csv).toContain('"第一行,含逗号\n第二行""含引号"""');
 
     const bundle = buildPromptBundle(group);
-    expect(bundle.bundleVersion).toBe("1.0");
+    expect(bundle.bundleVersion).toBe("2.0");
     expect(bundle.groupHash).toBe(hash);
     expect(bundle.runs).toHaveLength(1);
     expect(bundle.runs[0].modelId).toBe("qwen-max");
+    expect(bundle.runs[0].params).toEqual({ temperature: 0.2, reasoningEffort: "high" });
   });
 
   it("keeps legacy comparison groups read-only for branch_editor (I11)", async () => {
@@ -200,7 +204,7 @@ describe("experiment-repository", () => {
           {
             providerId: "openai",
             modelId: "gpt-4.1",
-            temperature: 0.2,
+            params: { temperature: 0.2 },
             stage1Model: "openai:gpt-4.1",
             stage2Output: sampleStage2Out,
             renderedPrompt: {

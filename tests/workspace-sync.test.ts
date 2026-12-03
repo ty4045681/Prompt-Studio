@@ -51,15 +51,17 @@ describe("workspace-sync and app-container", () => {
         expectedRevision: 1,
         state: {
           ...boot.workspaceState,
-          stage1Temp: 0.7,
+          stage1Params: { temperature: 0.7 },
         },
         branchRuntimeState: {
           ...boot.branchView.runtimeState,
           stage2Runs: [
             {
               ok: true,
+              slotId: "slot_ws_1",
               providerId: "openai",
               modelId: "gpt-4.1",
+              params: { temperature: 0.2 },
               result: {
                 thinking_process: "t",
                 selected_tool: "tool",
@@ -78,7 +80,7 @@ describe("workspace-sync and app-container", () => {
         },
       });
       expect(saved.workspaceState.revision).toBe(2);
-      expect(saved.workspaceState.stage1Temp).toBe(0.7);
+      expect(saved.workspaceState.stage1Params).toEqual({ temperature: 0.7 });
       const cachedRun = saved.branchView.runtimeState.stage2Runs[0];
       expect(cachedRun.ok).toBe(true);
       if (cachedRun.ok) {
@@ -267,7 +269,7 @@ describe("workspace-sync and app-container", () => {
             {
               providerId: "openai",
               modelId: "gpt-4.1",
-              temperature: 0.2,
+              params: { temperature: 0.2 },
               stage1Model: "openai:gpt-4.1",
               stage2Output: s2Out,
               renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
@@ -300,7 +302,7 @@ describe("workspace-sync and app-container", () => {
             {
               providerId: "deepseek",
               modelId: "deepseek-chat",
-              temperature: 0.2,
+              params: { temperature: 0.2 },
               stage1Model: "deepseek:deepseek-chat",
               stage2Output: s2Out,
               renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
@@ -455,8 +457,10 @@ describe("workspace-sync and app-container", () => {
           stage2Runs: [
             {
               ok: false,
+              slotId: "slot_ws_fail_1",
               providerId: "openai",
               modelId: "gpt-4.1",
+              params: { temperature: 0.2 },
               errorCode: "BAD_JSON",
               message: "err",
               rawContent: hugeRaw,
@@ -517,12 +521,12 @@ describe("workspace-sync and app-container", () => {
         activeBranch: initialBoot.workspaceState.activeBranch,
         revision: initialBoot.workspaceState.revision,
         stage1Target: null,
-        stage1Temp: 0.3,
+        stage1Params: { temperature: 0.3 },
         stage1Collapsed: false,
         stage2ParallelMode: false,
         stage2SingleTarget: null,
-        stage2MultiTargets: [],
-        stage2Temp: 0.3,
+        stage2ParallelSlots: [],
+        stage2SingleParams: { temperature: 0.3 },
         stage2Collapsed: false,
         comparisonUi: { selectedGroupId: null, scope: "mine", viewMode: "table" },
         uiPreferences: { theme: "dark", fontSize: "lg" },

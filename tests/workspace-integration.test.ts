@@ -53,7 +53,7 @@ describe("multi-user workspace end-to-end integration", () => {
         state: {
           ...pcBoot.workspaceState,
           stage1Target: { providerId: "openai", modelId: "gpt-4.1" },
-          stage1Temp: 0.5,
+          stage1Params: { temperature: 0.5 },
           uiPreferences: { theme: "dark", fontSize: "lg" },
         },
         branchSnapshot: {
@@ -82,6 +82,8 @@ describe("multi-user workspace end-to-end integration", () => {
         providerId: "openai",
         modelId: "gpt-4.1",
       });
+      expect(phoneBoot.workspaceState.stage1Params).toEqual({ temperature: 0.5 });
+      expect("stage1Temp" in phoneBoot.workspaceState).toBe(false);
       expect(phoneBoot.workspaceState.uiPreferences).toEqual({
         theme: "dark",
         fontSize: "lg",
@@ -160,7 +162,7 @@ describe("multi-user workspace end-to-end integration", () => {
             {
               providerId: "openai",
               modelId: "gpt-4.1",
-              temperature: 0.2,
+              params: { temperature: 0.2 },
               stage1Model: "openai:gpt-4.1",
               stage2Output: s2Out,
               renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
