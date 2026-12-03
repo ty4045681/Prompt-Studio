@@ -554,7 +554,7 @@ export function SkillLibrarySheet({
                       </div>
                     </div>
 
-                    <div className="flex-1 overflow-auto">
+                    <div className="min-h-0 flex-1 overflow-auto">
                       <CodeEditor
                         value={draftContent}
                         onChange={(val) => !readOnlyMain && setDraftContent(val)}
@@ -563,6 +563,7 @@ export function SkillLibrarySheet({
                         minHeight="360px"
                         maxHeight="520px"
                         ariaLabel={`编辑 ${activeDoc.fileName}`}
+                        title={activeDoc.fileName}
                       />
                     </div>
                   </div>

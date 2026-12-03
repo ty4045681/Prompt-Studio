@@ -33,7 +33,8 @@ export async function POST(
       requireRole: "main_maintainer",
     });
     const container = getAppContainer();
-    const result = container.vcs.mergeIntoMain({
+    await container.ensureReady();
+    const result = await container.vcs.mergeIntoMain({
       actorUserId: ctx.userId,
       sessionId: ctx.sessionId,
       actorUsername: ctx.username,

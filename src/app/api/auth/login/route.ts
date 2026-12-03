@@ -19,6 +19,7 @@ export async function POST(request: Request) {
     }
 
     const container = getAppContainer();
+    await container.ensureReady();
     const res = container.identity.login({
       username: parsed.data.username,
       userAgent: request.headers.get("user-agent"),

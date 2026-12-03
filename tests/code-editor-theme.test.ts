@@ -2,7 +2,11 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { defaultLightThemeOption, getDefaultExtensions } from "@uiw/react-codemirror";
 import { describe, expect, it } from "vitest";
-import { buildEditorTheme } from "@/components/editor/code-editor";
+import {
+  buildEditorTheme,
+  createPromptVariableHighlightExtension,
+} from "@/components/editor/code-editor";
+import { STAGE1_VARIABLES } from "@/lib/constants";
 
 describe("CodeEditor theme synchronization", () => {
   it("sets EditorView.darkTheme to true in dark mode and omits defaultLightThemeOption", () => {
@@ -39,5 +43,14 @@ describe("CodeEditor theme synchronization", () => {
     expect(
       EditorState.create({ extensions: [lightReadOnly] }).facet(EditorView.darkTheme),
     ).toBe(false);
+  });
+
+  it("provides prompt variable highlight extension compatible with EditorState", () => {
+    const ext = createPromptVariableHighlightExtension(STAGE1_VARIABLES, "stage1");
+    const state = EditorState.create({
+      doc: "结合 {{fence_data}} 与 {{unknown_var}}",
+      extensions: [buildEditorTheme(true, false), ext],
+    });
+    expect(state.doc.toString()).toContain("{{fence_data}}");
   });
 });

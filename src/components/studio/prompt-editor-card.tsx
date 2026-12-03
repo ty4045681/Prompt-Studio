@@ -104,6 +104,10 @@ export function PromptEditorCard({
           minHeight="130px"
           maxHeight="230px"
           ariaLabel="System Prompt"
+          title="System Prompt"
+          variables={variables}
+          accent={accent}
+          toolbarMode="compact"
         />
       </div>
 
@@ -123,6 +127,10 @@ export function PromptEditorCard({
           minHeight="180px"
           maxHeight="310px"
           ariaLabel="User Prompt"
+          title="User Prompt"
+          variables={variables}
+          accent={accent}
+          toolbarMode="full"
         />
       </div>
     </div>

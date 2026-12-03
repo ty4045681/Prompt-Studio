@@ -226,6 +226,8 @@ export function ConflictResolverDialog({
                     minHeight="150px"
                     maxHeight="220px"
                     ariaLabel={`融合结果 ${active.label}`}
+                    title={`融合结果 · ${active.label}`}
+                    toolbarMode="compact"
                   />
                 </div>
               </div>

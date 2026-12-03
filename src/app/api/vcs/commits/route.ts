@@ -11,7 +11,9 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const branchName = url.searchParams.get("branchName") ?? undefined;
     const limit = Number(url.searchParams.get("limit")) || 80;
-    const commits = getAppContainer().vcs.listCommits(branchName, limit);
+    const container = getAppContainer();
+    await container.ensureReady();
+    const commits = container.vcs.listCommits(branchName, limit);
     return NextResponse.json({ ok: true, commits });
   } catch (err) {
     return handleRouteError(err);

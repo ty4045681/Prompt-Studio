@@ -33,6 +33,7 @@ export async function handleDraftPut(request: Request, explicitBranchName?: stri
       return apiError(400, "VALIDATION_ERROR", "请指定目标分支名称");
     }
     const container = getAppContainer();
+    await container.ensureReady();
     const view = container.vcs.saveBranchDraft({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
@@ -77,6 +78,7 @@ export async function handleDraftDelete(request: Request, explicitBranchName?: s
     }
 
     const container = getAppContainer();
+    await container.ensureReady();
     const view = container.vcs.discardBranchDraft({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
@@ -108,7 +110,8 @@ export async function handleBranchCommit(request: Request, explicitBranchName?: 
       return apiError(400, "VALIDATION_ERROR", "请指定要提交的分支名称");
     }
     const container = getAppContainer();
-    const commit = container.vcs.commitBranchDraft({
+    await container.ensureReady();
+    const commit = await container.vcs.commitBranchDraft({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       username: ctx.username,
@@ -141,7 +144,8 @@ export async function handleSyncHead(request: Request, explicitBranchName?: stri
       return apiError(400, "VALIDATION_ERROR", "请指定要同步的分支名称");
     }
     const container = getAppContainer();
-    const outcome = container.vcs.syncBranchHead({
+    await container.ensureReady();
+    const outcome = await container.vcs.syncBranchHead({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       branchName,
@@ -191,7 +195,8 @@ export async function handleSyncMain(request: Request, explicitBranchName?: stri
       return apiError(400, "VALIDATION_ERROR", "请指定目标开发分支");
     }
     const container = getAppContainer();
-    const outcome = container.vcs.syncMainIntoBranch({
+    await container.ensureReady();
+    const outcome = await container.vcs.syncMainIntoBranch({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       username: ctx.username,
@@ -256,7 +261,8 @@ export async function handleDirectMergeToMain(
     }
 
     const container = getAppContainer();
-    const result = container.vcs.mergeIntoMain({
+    await container.ensureReady();
+    const result = await container.vcs.mergeIntoMain({
       actorUserId: ctx.userId,
       sessionId: ctx.sessionId,
       actorUsername: ctx.username,

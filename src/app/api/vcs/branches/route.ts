@@ -8,7 +8,9 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   try {
     const ctx = requireRequestContext(request, { touchActivity: false });
-    const branches = getAppContainer().vcs.listBranches(ctx.userId);
+    const container = getAppContainer();
+    await container.ensureReady();
+    const branches = container.vcs.listBranches(ctx.userId);
     return NextResponse.json({ ok: true, branches });
   } catch (err) {
     return handleRouteError(err);
@@ -25,6 +27,7 @@ export async function POST(request: Request) {
     };
     const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
+    await container.ensureReady();
     const branch = container.vcs.createBranch({
       userId: ctx.userId,
       sessionId: ctx.sessionId,

@@ -106,7 +106,7 @@ describe("multi-user workspace end-to-end integration", () => {
         "充电规划域.md",
         "# 初始充电规划\n规则 A\nBob 新增慢充兜底",
       );
-      const bobCommit = container.vcs.commitBranchDraft({
+      const bobCommit = await container.vcs.commitBranchDraft({
         userId: bob.user.id,
         username: "Bob",
         branchName: "work/bob",
@@ -172,7 +172,7 @@ describe("multi-user workspace end-to-end integration", () => {
         },
       );
 
-      const mr = container.vcs.createMergeRequest({
+      const mr = await container.vcs.createMergeRequest({
         userId: bob.user.id,
         username: "Bob",
         sourceBranch: "work/bob",
@@ -197,7 +197,7 @@ describe("multi-user workspace end-to-end integration", () => {
       });
       expect(container.identity.getUserById(bob.user.id)?.role).toBe("main_maintainer");
 
-      const merged = container.vcs.mergeIntoMain({
+      const merged = await container.vcs.mergeIntoMain({
         actorUserId: alicePhone.user.id,
         actorUsername: "Alice",
         mergeRequestId: mr.id,
@@ -228,14 +228,14 @@ describe("multi-user workspace end-to-end integration", () => {
         "充电规划域.md",
         "# 初始充电规划\n规则 A\nCharlie 冲突改写",
       );
-      container.vcs.commitBranchDraft({
+      await container.vcs.commitBranchDraft({
         userId: charlie.user.id,
         username: "Charlie",
         branchName: "work/charlie",
         message: "Charlie 修改充电规划",
       });
 
-      const conflictOutcome = container.vcs.syncMainIntoBranch({
+      const conflictOutcome = await container.vcs.syncMainIntoBranch({
         userId: charlie.user.id,
         username: "Charlie",
         branchName: "work/charlie",
@@ -243,7 +243,7 @@ describe("multi-user workspace end-to-end integration", () => {
       expect(conflictOutcome.status).toBe("conflict");
       expect(conflictOutcome.conflicts?.[0]?.key).toBe("充电规划域.md");
 
-      const resolvedSync = container.vcs.syncMainIntoBranch({
+      const resolvedSync = await container.vcs.syncMainIntoBranch({
         userId: charlie.user.id,
         username: "Charlie",
         branchName: "work/charlie",
@@ -256,7 +256,7 @@ describe("multi-user workspace end-to-end integration", () => {
       });
       expect(resolvedSync.status).toBe("merged");
 
-      const finalMerge = container.vcs.mergeIntoMain({
+      const finalMerge = await container.vcs.mergeIntoMain({
         actorUserId: bobRelogin.user.id,
         actorUsername: "Bob",
         sourceBranch: "work/charlie",
