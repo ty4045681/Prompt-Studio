@@ -6,7 +6,6 @@ import {
   ArrowDown,
   ChevronDown,
   ChevronRight,
-  Code2,
   Eye,
   FileCode2,
   Loader2,
@@ -72,14 +71,6 @@ interface Stage1PanelProps {
   onOpenProviders: () => void;
 }
 
-function tryFormatJson(value: string): { ok: true; text: string } | { ok: false } {
-  try {
-    return { ok: true, text: JSON.stringify(JSON.parse(value), null, 2) };
-  } catch {
-    return { ok: false };
-  }
-}
-
 export function Stage1Panel({
   inputs,
   onChangeInputs,
@@ -114,23 +105,12 @@ export function Stage1Panel({
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [rawOpen, setRawOpen] = React.useState(false);
   const [thoughtExpanded, setThoughtExpanded] = React.useState(false);
-  const [jsonFormatWarn, setJsonFormatWarn] = React.useState<string | null>(null);
 
   const usageInfo = React.useMemo(() => detectStage1VariableUsage(inputs), [inputs]);
   const renderedPreview = React.useMemo(
     () => (previewOpen ? renderStage1Prompt(inputs) : null),
     [previewOpen, inputs],
   );
-
-  const formatField = (field: "fenceData" | "dataSnapshot") => {
-    const res = tryFormatJson(inputs[field]);
-    if (!res.ok) {
-      setJsonFormatWarn(field);
-      setTimeout(() => setJsonFormatWarn(null), 2000);
-      return;
-    }
-    onChangeInputs({ ...inputs, [field]: res.text });
-  };
 
   return (
     <Card className="border-t-2 border-t-[var(--stage1)]">
@@ -291,21 +271,7 @@ export function Stage1Panel({
                       <TabsTrigger value="domains">决策域候选集</TabsTrigger>
                     </TabsList>
 
-                    <TabsContent value="fence" className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-muted-foreground">JSON</span>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={readOnly}
-                          onClick={() => formatField("fenceData")}
-                          className="h-7 gap-1 px-2 text-xs"
-                        >
-                          <Code2 className="h-3.5 w-3.5" />
-                          {jsonFormatWarn === "fenceData" ? "非合法 JSON" : "格式化 JSON"}
-                        </Button>
-                      </div>
+                    <TabsContent value="fence">
                       <CodeEditor
                         value={inputs.fenceData}
                         onChange={(val) => !readOnly && onChangeInputs({ ...inputs, fenceData: val })}
@@ -314,26 +280,11 @@ export function Stage1Panel({
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 1 围栏数据"
+                        title="Stage 1 围栏数据"
                       />
                     </TabsContent>
 
-                    <TabsContent value="snapshot" className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-muted-foreground">JSON</span>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={readOnly}
-                          onClick={() => formatField("dataSnapshot")}
-                          className="h-7 gap-1 px-2 text-xs"
-                        >
-                          <Code2 className="h-3.5 w-3.5" />
-                          {jsonFormatWarn === "dataSnapshot"
-                            ? "非合法 JSON"
-                            : "格式化 JSON"}
-                        </Button>
-                      </div>
+                    <TabsContent value="snapshot">
                       <CodeEditor
                         value={inputs.dataSnapshot}
                         onChange={(val) =>
@@ -344,6 +295,7 @@ export function Stage1Panel({
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 1 真实数据快照"
+                        title="Stage 1 真实数据快照"
                       />
                     </TabsContent>
 
@@ -358,6 +310,7 @@ export function Stage1Panel({
                         minHeight="392px"
                         maxHeight="490px"
                         ariaLabel="官方标准知识库"
+                        title="官方标准知识库"
                       />
                     </TabsContent>
 
@@ -372,6 +325,7 @@ export function Stage1Panel({
                         minHeight="392px"
                         maxHeight="490px"
                         ariaLabel="决策域候选集"
+                        title="决策域候选集"
                       />
                     </TabsContent>
                   </Tabs>
@@ -415,6 +369,8 @@ export function Stage1Panel({
                       minHeight="130px"
                       maxHeight="220px"
                       ariaLabel="Stage 1 输出格式规范"
+                      title="Stage 1 输出格式规范"
+                      toolbarMode="compact"
                     />
                   </div>
                 )}

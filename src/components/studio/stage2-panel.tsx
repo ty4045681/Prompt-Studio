@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Code2,
   Eye,
   FileCode2,
   Loader2,
@@ -173,7 +172,6 @@ export function Stage2Panel({
   } | null>(null);
   const [expandedRows, setExpandedRows] = React.useState<Record<string, boolean>>({});
   const [selectedPreviewIdx, setSelectedPreviewIdx] = React.useState(0);
-  const [jsonWarn, setJsonWarn] = React.useState<string | null>(null);
 
   const successfulRuns = React.useMemo(
     () => runs.filter((r): r is Stage2RunSuccessView => r.ok),
@@ -206,17 +204,6 @@ export function Stage2Panel({
       ...inputs,
       stage1Result: { ...inputs.stage1Result, ...patch },
     });
-  };
-
-  const formatJsonField = (field: "fenceData" | "dataSnapshot") => {
-    if (locked) return;
-    try {
-      const formatted = JSON.stringify(JSON.parse(inputs[field]), null, 2);
-      onChangeInputs({ ...inputs, [field]: formatted });
-    } catch {
-      setJsonWarn(field);
-      setTimeout(() => setJsonWarn(null), 2000);
-    }
   };
 
   const activePreviewRun =
@@ -591,33 +578,21 @@ export function Stage2Panel({
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 2 Skill 文档内容"
+                        title="命中 Skill 文档"
                       />
                     </TabsContent>
 
                     <TabsContent value="fence" className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Switch
-                            id="sync-fence"
-                            checked={syncFence}
-                            disabled={locked}
-                            onCheckedChange={onToggleSyncFence}
-                          />
-                          <Label htmlFor="sync-fence" className="cursor-pointer text-xs">
-                            同步 Stage 1
-                          </Label>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={locked || syncFence}
-                          onClick={() => formatJsonField("fenceData")}
-                          className="h-7 gap-1 px-2 text-xs"
-                        >
-                          <Code2 className="h-3.5 w-3.5" />
-                          {jsonWarn === "fenceData" ? "非合法 JSON" : "格式化 JSON"}
-                        </Button>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          id="sync-fence"
+                          checked={syncFence}
+                          disabled={locked}
+                          onCheckedChange={onToggleSyncFence}
+                        />
+                        <Label htmlFor="sync-fence" className="cursor-pointer text-xs">
+                          同步 Stage 1
+                        </Label>
                       </div>
                       <CodeEditor
                         value={inputs.fenceData}
@@ -631,33 +606,21 @@ export function Stage2Panel({
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 2 围栏数据"
+                        title="Stage 2 围栏数据"
                       />
                     </TabsContent>
 
                     <TabsContent value="snapshot" className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Switch
-                            id="sync-snap"
-                            checked={syncSnapshot}
-                            disabled={locked}
-                            onCheckedChange={onToggleSyncSnapshot}
-                          />
-                          <Label htmlFor="sync-snap" className="cursor-pointer text-xs">
-                            同步 Stage 1
-                          </Label>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={locked || syncSnapshot}
-                          onClick={() => formatJsonField("dataSnapshot")}
-                          className="h-7 gap-1 px-2 text-xs"
-                        >
-                          <Code2 className="h-3.5 w-3.5" />
-                          {jsonWarn === "dataSnapshot" ? "非合法 JSON" : "格式化 JSON"}
-                        </Button>
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          id="sync-snap"
+                          checked={syncSnapshot}
+                          disabled={locked}
+                          onCheckedChange={onToggleSyncSnapshot}
+                        />
+                        <Label htmlFor="sync-snap" className="cursor-pointer text-xs">
+                          同步 Stage 1
+                        </Label>
                       </div>
                       <CodeEditor
                         value={inputs.dataSnapshot}
@@ -671,6 +634,7 @@ export function Stage2Panel({
                         minHeight="360px"
                         maxHeight="460px"
                         ariaLabel="Stage 2 真实数据快照"
+                        title="Stage 2 真实数据快照"
                       />
                     </TabsContent>
 
@@ -709,6 +673,8 @@ export function Stage2Panel({
                           minHeight="210px"
                           maxHeight="280px"
                           ariaLabel="Stage 2 承接的 Stage 1 思考过程"
+                          title="Stage 1 思考过程"
+                          toolbarMode="compact"
                         />
                       </div>
                     </TabsContent>
@@ -762,6 +728,8 @@ export function Stage2Panel({
                       minHeight="150px"
                       maxHeight="240px"
                       ariaLabel="Stage 2 输出结构规范"
+                      title="Stage 2 输出结构规范"
+                      toolbarMode="compact"
                     />
                   </div>
                 )}
