@@ -586,6 +586,7 @@ function EditorSurface({
   const scrollLockTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRafRef = React.useRef<number | null>(null);
   const wasSplitActiveRef = React.useRef(false);
+  const entrySyncSourceRef = React.useRef<"editor" | "preview">("editor");
   const mountedRef = React.useRef(true);
   const readOnlyRef = React.useRef(readOnly);
   readOnlyRef.current = readOnly;
@@ -1091,13 +1092,13 @@ function EditorSurface({
 
   React.useEffect(() => {
     if (effectiveViewMode !== "split") {
+      entrySyncSourceRef.current = effectiveViewMode === "preview" ? "preview" : "editor";
       wasSplitActiveRef.current = false;
       clearScrollSyncHandles();
       return;
     }
 
-    const view = editorView ?? ownViewRef.current;
-    if (!view || !view.dom.isConnected) {
+    if (!editorView || !editorView.dom.isConnected) {
       return;
     }
 
@@ -1105,25 +1106,27 @@ function EditorSurface({
       scheduleScrollSync("editor");
     };
 
-    const scrollDOM = view.scrollDOM;
+    const scrollDOM = editorView.scrollDOM;
     scrollDOM.addEventListener("scroll", onEditorScroll, { passive: true });
 
     if (!wasSplitActiveRef.current) {
-      wasSplitActiveRef.current = true;
-      if (activeScrollSourceRef.current !== "preview") {
+      const entrySource = entrySyncSourceRef.current;
+      const opposite = entrySource === "editor" ? "preview" : "editor";
+      if (activeScrollSourceRef.current !== opposite) {
         if (scrollRafRef.current !== null) {
           cancelAnimationFrame(scrollRafRef.current);
         }
         scrollRafRef.current = requestAnimationFrame(() => {
           scrollRafRef.current = null;
           const previewEl = previewScrollRef.current;
-          if (!mountedRef.current || !previewEl || !view.dom.isConnected) {
+          if (!mountedRef.current || !previewEl || !editorView.dom.isConnected) {
             return;
           }
-          if (activeScrollSourceRef.current === "preview") {
+          wasSplitActiveRef.current = true;
+          if (activeScrollSourceRef.current === opposite) {
             return;
           }
-          applySyncToPassivePane("editor", view, previewEl);
+          applySyncToPassivePane(entrySource, editorView, previewEl);
         });
       }
     }
