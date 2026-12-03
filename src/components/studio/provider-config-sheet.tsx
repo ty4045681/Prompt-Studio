@@ -16,7 +16,12 @@ import {
   X,
 } from "lucide-react";
 import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
-import { isProviderReady, type RemoteModelsMap } from "@/components/studio/types";
+import {
+  evaluateBulkAddRemoteModels,
+  isProviderReady,
+  mergeBulkAddRemoteModels,
+  type RemoteModelsMap,
+} from "@/components/studio/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -304,6 +309,43 @@ export function ProviderConfigSheet({
     }
   };
 
+  const clearCustomModels = async (provider: ProviderPublicInfo) => {
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: [],
+        },
+      };
+    });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
+  };
+
+  const bulkAddFilteredRemote = async (
+    provider: ProviderPublicInfo,
+    filteredRemote: string[],
+  ) => {
+    const curModels = draftRef.current[provider.id]?.customModels ?? [];
+    if (!evaluateBulkAddRemoteModels(filteredRemote, curModels).allowed) return;
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: mergeBulkAddRemoteModels(cur.customModels, filteredRemote),
+        },
+      };
+    });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
+  };
+
   const clearProviderOverride = async (provider: ProviderPublicInfo) => {
     setClearedSynced((prev) => ({ ...prev, [provider.id]: true }));
     setDraftSynced((prev) => {
@@ -406,6 +448,10 @@ export function ProviderConfigSheet({
                   ? filteredRemote
                   : filteredRemote.slice(0, REMOTE_DISPLAY_CAP);
               const hiddenRemoteCount = filteredRemote.length - visibleRemote.length;
+              const bulkState = evaluateBulkAddRemoteModels(
+                filteredRemote,
+                cfg.customModels,
+              );
 
               return (
                 <div
@@ -518,12 +564,23 @@ export function ProviderConfigSheet({
                       <div className="flex items-center gap-2">
                         <Label>模型列表</Label>
                         {cfg.customModels.length > 0 && (
-                          <Badge
-                            variant="info"
-                            className="font-mono text-[11px] tabular-nums"
-                          >
-                            已添加 {cfg.customModels.length}
-                          </Badge>
+                          <>
+                            <Badge
+                              variant="info"
+                              className="font-mono text-[11px] tabular-nums"
+                            >
+                              已添加 {cfg.customModels.length}
+                            </Badge>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void clearCustomModels(provider)}
+                              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                            >
+                              清空已选
+                            </Button>
+                          </>
                         )}
                         {remoteState && remoteState.models.length > 0 && (
                           <Badge
@@ -583,23 +640,43 @@ export function ProviderConfigSheet({
 
                     {allRemote.length > 0 && (
                       <div className="space-y-2 rounded-lg border border-border bg-card/70 p-2.5">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-medium text-muted-foreground">
                             服务端可用模型
                           </span>
-                          <div className="relative w-44">
-                            <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-                            <Input
-                              value={remoteFilters[provider.id] ?? ""}
-                              onChange={(e) =>
-                                setRemoteFilters((prev) => ({
-                                  ...prev,
-                                  [provider.id]: e.target.value,
-                                }))
+                          <div className="flex items-center gap-2">
+                            <div className="relative w-44">
+                              <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+                              <Input
+                                value={remoteFilters[provider.id] ?? ""}
+                                onChange={(e) =>
+                                  setRemoteFilters((prev) => ({
+                                    ...prev,
+                                    [provider.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="筛选服务端模型…"
+                                className="h-7 pl-6 text-[11px]"
+                              />
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={!bulkState.allowed}
+                              title={
+                                bulkState.allowed
+                                  ? `添加当前筛选的 ${bulkState.addable.length} 个模型`
+                                  : bulkState.disabledReason
                               }
-                              placeholder="筛选服务端模型…"
-                              className="h-7 pl-6 text-[11px]"
-                            />
+                              onClick={() =>
+                                void bulkAddFilteredRemote(provider, filteredRemote)
+                              }
+                              className="h-7 shrink-0 gap-1 px-2 text-[11px]"
+                            >
+                              <Plus className="h-3 w-3" />
+                              添加筛选结果
+                            </Button>
                           </div>
                         </div>
                         <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto overscroll-contain pr-1">
