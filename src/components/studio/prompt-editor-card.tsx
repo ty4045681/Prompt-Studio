@@ -107,7 +107,7 @@ export function PromptEditorCard({
           title="System Prompt"
           variables={variables}
           accent={accent}
-          toolbarMode="compact"
+          toolbarMode="full"
         />
       </div>
 

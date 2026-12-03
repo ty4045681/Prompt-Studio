@@ -594,146 +594,168 @@ export function Stage2Panel({
                   />
                 </div>
 
-                <div className="space-y-2.5 lg:border-l lg:border-border/70 lg:pl-5">
-                  <div className="text-xs font-semibold tracking-wide text-muted-foreground">
-                    上下文与承接输入
-                  </div>
-                  <Tabs defaultValue="skill" className="flex flex-col">
-                    <TabsList className="w-full flex-wrap justify-start">
-                      <TabsTrigger value="skill">命中 Skill</TabsTrigger>
-                      <TabsTrigger value="fence">围栏数据</TabsTrigger>
-                      <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
-                      <TabsTrigger value="stage1">Stage 1 结果</TabsTrigger>
-                    </TabsList>
+                <div className="lg:relative lg:border-l lg:border-border/70 lg:pl-5">
+                  <div className="flex flex-col space-y-2.5 lg:absolute lg:inset-y-0 lg:right-0 lg:left-5">
+                    <div className="shrink-0 text-xs font-semibold tracking-wide text-muted-foreground">
+                      上下文与承接输入
+                    </div>
+                    <Tabs defaultValue="skill" className="flex min-h-0 flex-1 flex-col">
+                      <TabsList className="h-auto min-h-9 w-full shrink-0 flex-wrap justify-start">
+                        <TabsTrigger value="skill">命中 Skill</TabsTrigger>
+                        <TabsTrigger value="fence">围栏数据</TabsTrigger>
+                        <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
+                        <TabsTrigger value="stage1">Stage 1 结果</TabsTrigger>
+                      </TabsList>
 
-                    <TabsContent value="skill" className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {inputs.skillName ?? "未加载 Skill"}
-                        </span>
-                        {inputs.skillName && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
-                            className="h-7 px-2 text-xs"
-                          >
-                            在 Skill 库编辑
-                          </Button>
-                        )}
-                      </div>
-                      <CodeEditor
-                        value={inputs.skillContent}
-                        onChange={(val) =>
-                          !locked && onChangeInputs({ ...inputs, skillContent: val })
-                        }
-                        language="markdown"
-                        readOnly={locked}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 2 Skill 文档内容"
-                        title="命中 Skill 文档"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="fence" className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          id="sync-fence"
-                          checked={syncFence}
-                          disabled={locked}
-                          onCheckedChange={onToggleSyncFence}
-                        />
-                        <Label htmlFor="sync-fence" className="cursor-pointer text-xs">
-                          同步 Stage 1
-                        </Label>
-                      </div>
-                      <CodeEditor
-                        value={inputs.fenceData}
-                        onChange={(val) =>
-                          !locked &&
-                          !syncFence &&
-                          onChangeInputs({ ...inputs, fenceData: val })
-                        }
-                        language="json"
-                        readOnly={locked || syncFence}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 2 围栏数据"
-                        title="Stage 2 围栏数据"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="snapshot" className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          id="sync-snap"
-                          checked={syncSnapshot}
-                          disabled={locked}
-                          onCheckedChange={onToggleSyncSnapshot}
-                        />
-                        <Label htmlFor="sync-snap" className="cursor-pointer text-xs">
-                          同步 Stage 1
-                        </Label>
-                      </div>
-                      <CodeEditor
-                        value={inputs.dataSnapshot}
-                        onChange={(val) =>
-                          !locked &&
-                          !syncSnapshot &&
-                          onChangeInputs({ ...inputs, dataSnapshot: val })
-                        }
-                        language="json"
-                        readOnly={locked || syncSnapshot}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 2 真实数据快照"
-                        title="Stage 2 真实数据快照"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="stage1" className="space-y-3 pt-1">
-                      <div className="space-y-1.5">
-                        <Label htmlFor="s2-s1-scene">推荐场景</Label>
-                        <Input
-                          id="s2-s1-scene"
-                          value={inputs.stage1Result.recommended_scene}
-                          readOnly={locked}
-                          disabled={locked}
-                          onChange={(e) =>
-                            updateStage1Field({ recommended_scene: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="s2-s1-domain">推荐的决策域</Label>
-                        <Input
-                          id="s2-s1-domain"
-                          value={inputs.stage1Result.recommended_domain}
-                          readOnly={locked}
-                          disabled={locked}
-                          onChange={(e) =>
-                            updateStage1Field({ recommended_domain: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>Stage 1 思考过程</Label>
+                      <TabsContent
+                        value="skill"
+                        className="flex min-h-0 flex-1 flex-col space-y-2 data-[state=inactive]:hidden"
+                      >
+                        <div className="flex shrink-0 items-center justify-between">
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {inputs.skillName ?? "未加载 Skill"}
+                          </span>
+                          {inputs.skillName && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
+                              className="h-7 px-2 text-xs"
+                            >
+                              在 Skill 库编辑
+                            </Button>
+                          )}
+                        </div>
                         <CodeEditor
-                          value={inputs.stage1Result.thinking_process}
-                          onChange={(val) => updateStage1Field({ thinking_process: val })}
+                          value={inputs.skillContent}
+                          onChange={(val) =>
+                            !locked && onChangeInputs({ ...inputs, skillContent: val })
+                          }
                           language="markdown"
                           readOnly={locked}
-                          minHeight="210px"
-                          maxHeight="280px"
-                          ariaLabel="Stage 2 承接的 Stage 1 思考过程"
-                          title="Stage 1 思考过程"
-                          toolbarMode="compact"
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 2 Skill 文档内容"
+                          title="命中 Skill 文档"
                         />
-                      </div>
-                    </TabsContent>
-                  </Tabs>
+                      </TabsContent>
+
+                      <TabsContent
+                        value="fence"
+                        className="flex min-h-0 flex-1 flex-col space-y-2 data-[state=inactive]:hidden"
+                      >
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Switch
+                            id="sync-fence"
+                            checked={syncFence}
+                            disabled={locked}
+                            onCheckedChange={onToggleSyncFence}
+                          />
+                          <Label htmlFor="sync-fence" className="cursor-pointer text-xs">
+                            同步 Stage 1
+                          </Label>
+                        </div>
+                        <CodeEditor
+                          value={inputs.fenceData}
+                          onChange={(val) =>
+                            !locked &&
+                            !syncFence &&
+                            onChangeInputs({ ...inputs, fenceData: val })
+                          }
+                          language="json"
+                          readOnly={locked || syncFence}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 2 围栏数据"
+                          title="Stage 2 围栏数据"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="snapshot"
+                        className="flex min-h-0 flex-1 flex-col space-y-2 data-[state=inactive]:hidden"
+                      >
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Switch
+                            id="sync-snap"
+                            checked={syncSnapshot}
+                            disabled={locked}
+                            onCheckedChange={onToggleSyncSnapshot}
+                          />
+                          <Label htmlFor="sync-snap" className="cursor-pointer text-xs">
+                            同步 Stage 1
+                          </Label>
+                        </div>
+                        <CodeEditor
+                          value={inputs.dataSnapshot}
+                          onChange={(val) =>
+                            !locked &&
+                            !syncSnapshot &&
+                            onChangeInputs({ ...inputs, dataSnapshot: val })
+                          }
+                          language="json"
+                          readOnly={locked || syncSnapshot}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 2 真实数据快照"
+                          title="Stage 2 真实数据快照"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="stage1"
+                        className="flex min-h-0 flex-1 flex-col space-y-3 pt-1 data-[state=inactive]:hidden"
+                      >
+                        <div className="shrink-0 space-y-1.5">
+                          <Label htmlFor="s2-s1-scene">推荐场景</Label>
+                          <Input
+                            id="s2-s1-scene"
+                            value={inputs.stage1Result.recommended_scene}
+                            readOnly={locked}
+                            disabled={locked}
+                            onChange={(e) =>
+                              updateStage1Field({ recommended_scene: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="shrink-0 space-y-1.5">
+                          <Label htmlFor="s2-s1-domain">推荐的决策域</Label>
+                          <Input
+                            id="s2-s1-domain"
+                            value={inputs.stage1Result.recommended_domain}
+                            readOnly={locked}
+                            disabled={locked}
+                            onChange={(e) =>
+                              updateStage1Field({ recommended_domain: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="flex min-h-0 flex-1 flex-col space-y-1.5">
+                          <Label className="shrink-0">Stage 1 思考过程</Label>
+                          <CodeEditor
+                            value={inputs.stage1Result.thinking_process}
+                            onChange={(val) => updateStage1Field({ thinking_process: val })}
+                            language="markdown"
+                            readOnly={locked}
+                            minHeight="210px"
+                            maxHeight="280px"
+                            fillHeight
+                            className="flex min-h-0 flex-1 flex-col"
+                            ariaLabel="Stage 2 承接的 Stage 1 思考过程"
+                            title="Stage 1 思考过程"
+                            toolbarMode="compact"
+                          />
+                        </div>
+                      </TabsContent>
+                    </Tabs>
+                  </div>
                 </div>
               </div>
 

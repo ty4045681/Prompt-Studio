@@ -20,6 +20,7 @@ export interface MarkdownPreviewProps {
   height?: string;
   minHeight?: string;
   maxHeight?: string;
+  fillHeight?: boolean;
   className?: string;
 }
 
@@ -30,6 +31,7 @@ export function MarkdownPreview({
   height,
   minHeight,
   maxHeight,
+  fillHeight = false,
   className,
 }: MarkdownPreviewProps) {
   const deferredValue = React.useDeferredValue(value);
@@ -62,9 +64,10 @@ export function MarkdownPreview({
     return (
       <div
         tabIndex={0}
-        style={{ height, minHeight, maxHeight }}
+        style={fillHeight ? undefined : { height, minHeight, maxHeight }}
         className={cn(
           "flex items-center justify-center overflow-auto bg-[var(--editor-bg)] p-4 text-xs text-muted-foreground focus:outline-none",
+          fillHeight && "min-h-0 flex-1 lg:h-full lg:max-h-none",
           className,
         )}
       >
@@ -76,14 +79,19 @@ export function MarkdownPreview({
   return (
     <div
       tabIndex={0}
-      style={{
-        height,
-        minHeight,
-        maxHeight,
-        fontSize: "var(--editor-font-size, 13px)",
-      }}
+      style={
+        fillHeight
+          ? { fontSize: "var(--editor-font-size, 13px)" }
+          : {
+              height,
+              minHeight,
+              maxHeight,
+              fontSize: "var(--editor-font-size, 13px)",
+            }
+      }
       className={cn(
         "overflow-auto bg-[var(--editor-bg)] px-4 py-3 leading-relaxed text-foreground focus:outline-none",
+        fillHeight && "min-h-0 flex-1 lg:h-full lg:max-h-none",
         className,
       )}
     >

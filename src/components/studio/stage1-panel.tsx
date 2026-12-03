@@ -228,76 +228,98 @@ export function Stage1Panel({
                   />
                 </div>
 
-                <div className="space-y-2.5 lg:border-l lg:border-border/70 lg:pl-5">
-                  <div className="text-xs font-semibold tracking-wide text-muted-foreground">
-                    上下文与知识输入
+                <div className="lg:relative lg:border-l lg:border-border/70 lg:pl-5">
+                  <div className="flex flex-col space-y-2.5 lg:absolute lg:inset-y-0 lg:right-0 lg:left-5">
+                    <div className="shrink-0 text-xs font-semibold tracking-wide text-muted-foreground">
+                      上下文与知识输入
+                    </div>
+                    <Tabs defaultValue="fence" className="flex min-h-0 flex-1 flex-col">
+                      <TabsList className="h-auto min-h-9 w-full shrink-0 flex-wrap justify-start">
+                        <TabsTrigger value="fence">围栏数据</TabsTrigger>
+                        <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
+                        <TabsTrigger value="kb">官方标准知识库</TabsTrigger>
+                        <TabsTrigger value="domains">决策域候选集</TabsTrigger>
+                      </TabsList>
+
+                      <TabsContent
+                        value="fence"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.fenceData}
+                          onChange={(val) => !readOnly && onChangeInputs({ ...inputs, fenceData: val })}
+                          language="json"
+                          readOnly={readOnly}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 1 围栏数据"
+                          title="Stage 1 围栏数据"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="snapshot"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.dataSnapshot}
+                          onChange={(val) =>
+                            !readOnly && onChangeInputs({ ...inputs, dataSnapshot: val })
+                          }
+                          language="json"
+                          readOnly={readOnly}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 1 真实数据快照"
+                          title="Stage 1 真实数据快照"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="kb"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.knowledgeBase}
+                          onChange={(val) =>
+                            !readOnly && onChangeInputs({ ...inputs, knowledgeBase: val })
+                          }
+                          language="markdown"
+                          readOnly={readOnly}
+                          minHeight="392px"
+                          maxHeight="490px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="官方标准知识库"
+                          title="官方标准知识库"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="domains"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.candidateDomains}
+                          onChange={(val) =>
+                            !readOnly && onChangeInputs({ ...inputs, candidateDomains: val })
+                          }
+                          language="markdown"
+                          readOnly={readOnly}
+                          minHeight="392px"
+                          maxHeight="490px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="决策域候选集"
+                          title="决策域候选集"
+                        />
+                      </TabsContent>
+                    </Tabs>
                   </div>
-                  <Tabs defaultValue="fence" className="flex flex-col">
-                    <TabsList className="w-full flex-wrap justify-start">
-                      <TabsTrigger value="fence">围栏数据</TabsTrigger>
-                      <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
-                      <TabsTrigger value="kb">官方标准知识库</TabsTrigger>
-                      <TabsTrigger value="domains">决策域候选集</TabsTrigger>
-                    </TabsList>
-
-                    <TabsContent value="fence">
-                      <CodeEditor
-                        value={inputs.fenceData}
-                        onChange={(val) => !readOnly && onChangeInputs({ ...inputs, fenceData: val })}
-                        language="json"
-                        readOnly={readOnly}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 1 围栏数据"
-                        title="Stage 1 围栏数据"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="snapshot">
-                      <CodeEditor
-                        value={inputs.dataSnapshot}
-                        onChange={(val) =>
-                          !readOnly && onChangeInputs({ ...inputs, dataSnapshot: val })
-                        }
-                        language="json"
-                        readOnly={readOnly}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 1 真实数据快照"
-                        title="Stage 1 真实数据快照"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="kb">
-                      <CodeEditor
-                        value={inputs.knowledgeBase}
-                        onChange={(val) =>
-                          !readOnly && onChangeInputs({ ...inputs, knowledgeBase: val })
-                        }
-                        language="markdown"
-                        readOnly={readOnly}
-                        minHeight="392px"
-                        maxHeight="490px"
-                        ariaLabel="官方标准知识库"
-                        title="官方标准知识库"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="domains">
-                      <CodeEditor
-                        value={inputs.candidateDomains}
-                        onChange={(val) =>
-                          !readOnly && onChangeInputs({ ...inputs, candidateDomains: val })
-                        }
-                        language="markdown"
-                        readOnly={readOnly}
-                        minHeight="392px"
-                        maxHeight="490px"
-                        ariaLabel="决策域候选集"
-                        title="决策域候选集"
-                      />
-                    </TabsContent>
-                  </Tabs>
                 </div>
               </div>
 

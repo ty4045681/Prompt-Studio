@@ -11,6 +11,7 @@ import {
   Eye,
   FileCode2,
   FoldVertical,
+  Heading1,
   Heading2,
   Heading3,
   Italic,
@@ -58,6 +59,7 @@ const MARKDOWN_FORMAT_BUTTONS: ReadonlyArray<{
   shortcut?: string;
   Icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { cmd: "h1", label: "一级标题", Icon: Heading1 },
   { cmd: "h2", label: "二级标题", Icon: Heading2 },
   { cmd: "h3", label: "三级标题", Icon: Heading3 },
   { cmd: "bold", label: "加粗", shortcut: "Cmd/Ctrl+B", Icon: Bold },
@@ -98,7 +100,7 @@ export function EditorToolbar({
   const showRichMdButtons = isMarkdown && toolbarMode === "full" && !readOnly && viewMode !== "preview";
 
   return (
-    <div className="flex min-h-8 flex-wrap items-center justify-between gap-1.5 rounded-t-[calc(var(--radius)-1px)] border-b border-border bg-muted/40 px-2 py-1 text-xs">
+    <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-t-[calc(var(--radius)-1px)] border-b border-border bg-muted/40 px-2 py-1 text-xs">
       <div className="flex flex-wrap items-center gap-0.5">
         {showRichMdButtons && (
           <>

@@ -2,6 +2,7 @@ import type { Plugin } from "prettier";
 import { pickSafeSentinelPrefix } from "@/lib/editor/variable-highlight";
 
 export type MarkdownToolbarCommand =
+  | "h1"
   | "h2"
   | "h3"
   | "bold"
@@ -163,15 +164,15 @@ function applyLinePrefixCommand(
   doc: string,
   from: number,
   to: number,
-  command: "h2" | "h3" | "quote" | "ul" | "ol",
+  command: "h1" | "h2" | "h3" | "quote" | "ul" | "ol",
 ): TextEditResult {
   const { lineStart, lineEnd } = getLineSpan(doc, from, to);
   const block = doc.slice(lineStart, lineEnd);
   const lines = block.split("\n");
 
   let nextLines: string[];
-  if (command === "h2" || command === "h3") {
-    const prefix = command === "h2" ? "## " : "### ";
+  if (command === "h1" || command === "h2" || command === "h3") {
+    const prefix = command === "h1" ? "# " : command === "h2" ? "## " : "### ";
     const allHaveTarget = lines.every((line) => line.startsWith(prefix));
     nextLines = lines.map((line) => {
       if (allHaveTarget) {
@@ -218,6 +219,7 @@ export function applyMarkdownCommand(
   }
 
   if (
+    command === "h1" ||
     command === "h2" ||
     command === "h3" ||
     command === "quote" ||

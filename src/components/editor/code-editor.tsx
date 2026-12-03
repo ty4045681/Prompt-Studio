@@ -94,6 +94,7 @@ export interface CodeEditorProps {
   title?: string;
   defaultViewMode?: EditorViewMode;
   enableFullscreen?: boolean;
+  fillHeight?: boolean;
 }
 
 const lightSyntax = syntaxHighlighting(
@@ -443,6 +444,7 @@ interface EditorSurfaceProps {
   toolbarMode: EditorToolbarMode;
   enableFullscreen: boolean;
   isFullscreen: boolean;
+  fillHeight: boolean;
   onToggleFullscreen: () => void;
   viewMode: EditorViewMode;
   onChangeViewMode: (mode: EditorViewMode) => void;
@@ -467,6 +469,7 @@ function EditorSurface({
   toolbarMode,
   enableFullscreen,
   isFullscreen,
+  fillHeight,
   onToggleFullscreen,
   viewMode,
   onChangeViewMode,
@@ -924,9 +927,10 @@ function EditorSurface({
     }
   }, []);
 
-  const codeMirrorHeight = isFullscreen ? "100%" : height;
-  const codeMirrorMinHeight = isFullscreen ? "100%" : minHeight;
-  const codeMirrorMaxHeight = isFullscreen ? "none" : maxHeight;
+  const fillInline = fillHeight && !isFullscreen;
+  const codeMirrorHeight = isFullscreen ? "100%" : fillInline ? undefined : height;
+  const codeMirrorMinHeight = isFullscreen ? "100%" : fillInline ? undefined : minHeight;
+  const codeMirrorMaxHeight = isFullscreen ? "none" : fillInline ? undefined : maxHeight;
 
   return (
     <div
@@ -946,7 +950,7 @@ function EditorSurface({
       className={cn(
         "rounded-lg border border-border bg-card transition-colors focus-within:ring-2 focus-within:ring-ring",
         readOnly && "opacity-95",
-        isFullscreen && "flex min-h-0 flex-1 flex-col",
+        (isFullscreen || fillInline) && "flex min-h-0 flex-1 flex-col",
       )}
     >
       <EditorToolbar
@@ -979,8 +983,13 @@ function EditorSurface({
         className={cn(
           effectiveViewMode === "split" &&
             "grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0",
-          isFullscreen && "min-h-0 flex-1",
-          isFullscreen && effectiveViewMode !== "split" && "flex flex-col",
+          (isFullscreen || fillInline) && "min-h-0 flex-1",
+          (isFullscreen || fillInline) &&
+            effectiveViewMode !== "split" &&
+            "flex flex-col",
+          fillInline &&
+            effectiveViewMode === "split" &&
+            "lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
         {effectiveViewMode !== "preview" && (
@@ -991,6 +1000,8 @@ function EditorSurface({
               effectiveViewMode === "split" &&
                 "rounded-b-none md:rounded-bl-lg md:rounded-br-none",
               isFullscreen && "min-h-0 flex-1 [&_.cm-editor]:h-full",
+              fillInline &&
+                "flex min-h-[220px] max-h-[460px] flex-1 flex-col lg:h-full lg:max-h-none lg:min-h-0 [&_.cm-theme]:flex [&_.cm-theme]:min-h-0 [&_.cm-theme]:flex-auto [&_.cm-theme]:flex-col lg:[&_.cm-theme]:h-full [&_.cm-editor]:min-h-0 [&_.cm-editor]:flex-auto lg:[&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto",
             )}
           >
             <CodeMirror
@@ -1034,15 +1045,18 @@ function EditorSurface({
                   : "overflow-hidden rounded-b-lg"
                 : "overflow-hidden rounded-b-lg md:rounded-bl-none md:rounded-br-lg",
               isFullscreen && "flex min-h-0 flex-1 flex-col",
+              fillInline &&
+                "flex min-h-[220px] max-h-[460px] flex-1 flex-col lg:h-full lg:max-h-none lg:min-h-0",
             )}
           >
             <MarkdownPreview
               value={value}
               variables={variables}
               accent={accent}
-              height={isFullscreen ? "100%" : height}
-              minHeight={isFullscreen ? "100%" : minHeight}
-              maxHeight={isFullscreen ? "none" : maxHeight}
+              height={isFullscreen ? "100%" : fillInline ? undefined : height}
+              minHeight={isFullscreen ? "100%" : fillInline ? undefined : minHeight}
+              maxHeight={isFullscreen ? "none" : fillInline ? undefined : maxHeight}
+              fillHeight={fillInline}
               className={isFullscreen ? "h-full flex-1" : undefined}
             />
           </div>
@@ -1085,6 +1099,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       title,
       defaultViewMode = "source",
       enableFullscreen = true,
+      fillHeight = false,
     },
     ref,
   ) {
@@ -1176,11 +1191,14 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     const dialogTitle = title ?? ariaLabel ?? "编辑器";
 
     return (
-      <div className={className}>
+      <div className={cn(fillHeight && "flex min-h-0 flex-1 flex-col", className)}>
         {fullscreenOpen ? (
           <div
             style={{ minHeight }}
-            className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-xs text-muted-foreground"
+            className={cn(
+              "flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-xs text-muted-foreground",
+              fillHeight && "flex-1",
+            )}
           >
             <span>正在全屏编辑「{dialogTitle}」…</span>
             <Button
@@ -1209,6 +1227,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
             toolbarMode={toolbarMode}
             enableFullscreen={enableFullscreen}
             isFullscreen={false}
+            fillHeight={fillHeight}
             onToggleFullscreen={() => {
               if (language === "markdown") {
                 setFullscreenViewMode(inlineViewMode === "preview" ? "preview" : "split");
@@ -1248,6 +1267,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               toolbarMode={toolbarMode === "none" ? "compact" : toolbarMode}
               enableFullscreen={true}
               isFullscreen={true}
+              fillHeight={false}
               onToggleFullscreen={() => setFullscreenOpen(false)}
               viewMode={fullscreenViewMode}
               onChangeViewMode={setFullscreenViewMode}
