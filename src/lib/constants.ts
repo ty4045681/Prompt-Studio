@@ -3,6 +3,7 @@ import type { ProviderDefinition, ProviderId } from "@/types/studio";
 export const LLM_REQUEST_TIMEOUT_MS = 90_000;
 export const MODEL_FETCH_TIMEOUT_MS = 15_000;
 export const STAGE2_MAX_PARALLEL_MODELS = 4;
+export const BULK_ADD_REMOTE_CAP = 30;
 export const DEFAULT_TEMPERATURE = 0.2;
 export const MAX_SKILL_FILE_BYTES = 524_288; // 512 KB
 
