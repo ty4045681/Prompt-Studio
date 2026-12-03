@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { DEFAULT_TEMPERATURE } from "@/lib/constants";
+import { sanitizeModelParams } from "@/lib/model-params";
 import { renderStage1Prompt } from "@/lib/prompt-engine";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
 import { parseStage1Output } from "@/lib/server/json-parser";
@@ -31,12 +31,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const {
-      inputs,
-      target,
-      temperature = DEFAULT_TEMPERATURE,
-      userCredentials,
-    } = parsedReq.data;
+    const { inputs, target, params, userCredentials } = parsedReq.data;
+    const sanitizedParams = sanitizeModelParams(params);
 
     const renderedPrompt = renderStage1Prompt(inputs);
     const effectiveCreds = resolveEffectiveUserCredentials(
@@ -55,7 +51,7 @@ export async function POST(request: Request) {
       modelId: target.modelId,
       systemPrompt: renderedPrompt.system,
       userPrompt: renderedPrompt.user,
-      temperature,
+      params: sanitizedParams,
       credentials,
     });
 
@@ -65,6 +61,7 @@ export async function POST(request: Request) {
       ok: true,
       providerId: target.providerId,
       modelId: target.modelId,
+      params: sanitizedParams,
       result,
       renderedPrompt,
       rawResponse: completion.rawResponse,

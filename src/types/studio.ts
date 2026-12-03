@@ -1,4 +1,17 @@
 import { z } from "zod";
+import {
+  ModelCallParamsSchema,
+  REASONING_EFFORT_VALUES,
+  type ModelCallParams,
+  type ReasoningEffort,
+} from "@/lib/model-params";
+
+export {
+  ModelCallParamsSchema,
+  REASONING_EFFORT_VALUES,
+  type ModelCallParams,
+  type ReasoningEffort,
+};
 
 export const PROVIDER_IDS = [
   "openrouter",
@@ -62,6 +75,13 @@ export interface ModelTarget {
   modelId: string;
 }
 
+export interface Stage2RunSlot {
+  slotId: string;
+  providerId: ProviderId;
+  modelId: string;
+  params: ModelCallParams;
+}
+
 export interface Stage1Inputs {
   systemPrompt: string;
   userPrompt: string;
@@ -120,6 +140,7 @@ export interface Stage1RunSuccess {
   ok: true;
   providerId: ProviderId;
   modelId: string;
+  params: ModelCallParams;
   result: Stage1Output;
   renderedPrompt: RenderedPrompt;
   rawResponse: string;
@@ -129,8 +150,10 @@ export interface Stage1RunSuccess {
 
 export interface Stage2SingleModelSuccess {
   ok: true;
+  slotId: string;
   providerId: ProviderId;
   modelId: string;
+  params: ModelCallParams;
   result: Stage2Output;
   rawResponse: string;
   latencyMs: number;
@@ -139,8 +162,10 @@ export interface Stage2SingleModelSuccess {
 
 export interface Stage2SingleModelFailure {
   ok: false;
+  slotId: string;
   providerId: ProviderId;
   modelId: string;
+  params: ModelCallParams;
   errorCode: string;
   message: string;
   detail?: string;
@@ -263,6 +288,13 @@ export const ModelTargetSchema = z.object({
   modelId: z.string().trim().min(1, "模型 ID 不能为空"),
 });
 
+export const Stage2RunSlotSchema = z.object({
+  slotId: z.string().trim().min(1, "槽位 ID 不能为空"),
+  providerId: ProviderIdSchema,
+  modelId: z.string().trim().min(1, "模型 ID 不能为空"),
+  params: ModelCallParamsSchema.default({}),
+});
+
 export const Stage1InputsSchema = z.object({
   systemPrompt: z.string(),
   userPrompt: z.string(),
@@ -304,17 +336,16 @@ export const Stage2OutputSchema = z.object({
 export const Stage1RunRequestSchema = z.object({
   inputs: Stage1InputsSchema,
   target: ModelTargetSchema,
-  temperature: z.number().min(0).max(1.5).optional(),
+  params: ModelCallParamsSchema.optional(),
   userCredentials: UserCredentialsMapSchema,
 });
 
 export const Stage2RunRequestSchema = z.object({
   inputs: Stage2InputsSchema,
-  targets: z
-    .array(ModelTargetSchema)
-    .min(1, "请至少选择 1 个模型")
-    .max(4, "单次最多并行对比 4 个模型"),
-  temperature: z.number().min(0).max(1.5).optional(),
+  slots: z
+    .array(Stage2RunSlotSchema)
+    .min(1, "请至少配置 1 个运行槽位")
+    .max(4, "单次最多并行对比 4 个槽位"),
   userCredentials: UserCredentialsMapSchema,
 });
 
