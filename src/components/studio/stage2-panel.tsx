@@ -14,21 +14,24 @@ import {
   Lock,
   LockOpen,
   Play,
-  SlidersHorizontal,
+  Plus,
   Upload,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
 import { CarCardPreview } from "@/components/studio/car-card-preview";
 import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
-import { MultiModelPopover, SingleModelSelect } from "@/components/studio/model-selector";
+import { ModelParamsPopover } from "@/components/studio/model-params-popover";
+import { SingleModelSelect } from "@/components/studio/model-selector";
 import { PromptEditorCard } from "@/components/studio/prompt-editor-card";
 import { PromptPreviewDialog } from "@/components/studio/prompt-preview-dialog";
 import { RawResponseDialog } from "@/components/studio/raw-response-dialog";
+import { Stage2ParallelSlotsBar } from "@/components/studio/stage2-parallel-slots-bar";
 import { TokenUsageDisplay } from "@/components/studio/token-usage-badge";
 import {
+  getProviderModels,
   getReminderBadgeStyle,
   getUrgencyBadgeStyle,
-  type RemoteModelsMap,
+  isProviderReady,
   type Stage2RunItemView,
   type Stage2RunSuccessView,
 } from "@/components/studio/types";
@@ -37,7 +40,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -56,10 +58,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { STAGE2_VARIABLES } from "@/lib/constants";
+import { STAGE2_MAX_PARALLEL_MODELS, STAGE2_VARIABLES } from "@/lib/constants";
+import {
+  DEFAULT_MODEL_PARAMS,
+  formatModelParamsSummary,
+  generateSlotId,
+} from "@/lib/model-params";
 import { detectStage2VariableUsage, renderStage2Prompt } from "@/lib/prompt-engine";
 import { cn } from "@/lib/utils";
 import type {
+  ModelCallParams,
   ModelTarget,
   ProviderPublicInfo,
   ProviderUserOverridesMap,
@@ -67,6 +75,7 @@ import type {
   SkillMeta,
   Stage1Output,
   Stage2Inputs,
+  Stage2RunSlot,
 } from "@/types/studio";
 
 interface Stage2PanelProps {
@@ -88,15 +97,14 @@ interface Stage2PanelProps {
   onOpenSkillDoc: (fileName?: string) => void;
   providers: ProviderPublicInfo[];
   overrides: ProviderUserOverridesMap;
-  remoteModels?: RemoteModelsMap;
   parallelMode: boolean;
   onChangeParallelMode: (parallel: boolean) => void;
   singleTarget: ModelTarget | null;
   onChangeSingleTarget: (t: ModelTarget) => void;
-  multiTargets: ModelTarget[];
-  onChangeMultiTargets: (targets: ModelTarget[]) => void;
-  temperature: number;
-  onChangeTemperature: (t: number) => void;
+  singleParams: ModelCallParams;
+  onChangeSingleParams: (next: ModelCallParams) => void;
+  parallelSlots: Stage2RunSlot[];
+  onChangeParallelSlots: (next: Stage2RunSlot[]) => void;
   running: boolean;
   elapsedMs: number;
   collapsed?: boolean;
@@ -106,7 +114,7 @@ interface Stage2PanelProps {
   savingComparison: boolean;
   justSavedGroup: boolean;
   onRun: () => void;
-  onRetrySingle: (target: ModelTarget) => void;
+  onRetrySlot: (slot: Stage2RunSlot) => void;
   onSaveComparison: () => void;
   onOpenProviders: () => void;
 }
@@ -130,15 +138,14 @@ export function Stage2Panel({
   onOpenSkillDoc,
   providers,
   overrides,
-  remoteModels,
   parallelMode,
   onChangeParallelMode,
   singleTarget,
   onChangeSingleTarget,
-  multiTargets,
-  onChangeMultiTargets,
-  temperature,
-  onChangeTemperature,
+  singleParams,
+  onChangeSingleParams,
+  parallelSlots,
+  onChangeParallelSlots,
   running,
   elapsedMs,
   collapsed: controlledCollapsed,
@@ -148,7 +155,7 @@ export function Stage2Panel({
   savingComparison,
   justSavedGroup,
   onRun,
-  onRetrySingle,
+  onRetrySlot,
   onSaveComparison,
   onOpenProviders,
 }: Stage2PanelProps) {
@@ -192,9 +199,51 @@ export function Stage2Panel({
     [previewOpen, inputs],
   );
 
+  const availableTargets = React.useMemo<ModelTarget[]>(() => {
+    const ordered = [
+      ...providers.filter((p) => isProviderReady(p, overrides)),
+      ...providers.filter((p) => !isProviderReady(p, overrides)),
+    ];
+    const targets: ModelTarget[] = [];
+    for (const p of ordered) {
+      for (const modelId of getProviderModels(p, overrides)) {
+        targets.push({ providerId: p.id, modelId });
+      }
+    }
+    return targets;
+  }, [providers, overrides]);
+
+  const firstAvailableTarget = availableTargets[0] ?? null;
+
+  const handleAddSlot = () => {
+    if (
+      running ||
+      parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS ||
+      !firstAvailableTarget
+    ) {
+      return;
+    }
+    const existingPairs = new Set(
+      parallelSlots.map((s) => `${s.providerId}::${s.modelId}`),
+    );
+    const chosen =
+      availableTargets.find(
+        (t) => !existingPairs.has(`${t.providerId}::${t.modelId}`),
+      ) ?? firstAvailableTarget;
+    onChangeParallelSlots([
+      ...parallelSlots,
+      {
+        slotId: generateSlotId(),
+        providerId: chosen.providerId,
+        modelId: chosen.modelId,
+        params: { ...DEFAULT_MODEL_PARAMS },
+      },
+    ]);
+  };
+
   const skillBlocking = hasStage1Result && skillMatchStatus === "missing";
   const hasSelectedModel = parallelMode
-    ? multiTargets.length > 0
+    ? parallelSlots.length > 0
     : Boolean(singleTarget);
   const canRun = hasStage1Result && !skillBlocking && !running && hasSelectedModel;
 
@@ -290,62 +339,57 @@ export function Stage2Panel({
           </div>
 
           {parallelMode ? (
-            <MultiModelPopover
-              providers={providers}
-              overrides={overrides}
-              remoteModels={remoteModels}
-              selected={multiTargets}
-              onChange={onChangeMultiTargets}
-              disabled={running}
-            />
-          ) : (
-            <SingleModelSelect
-              providers={providers}
-              overrides={overrides}
-              remoteModels={remoteModels}
-              value={singleTarget}
-              onChange={onChangeSingleTarget}
-              disabled={running}
-              ariaLabel="Stage 2 模型选择"
-            />
-          )}
-
-          <Popover>
-            <PopoverTrigger asChild>
+            <>
+              <Badge
+                variant="secondary"
+                className="h-9 px-2.5 font-mono text-xs tabular-nums"
+              >
+                并行槽位 {parallelSlots.length}/{STAGE2_MAX_PARALLEL_MODELS}
+              </Badge>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-9 gap-1 px-2.5 font-mono text-xs tabular-nums"
+                disabled={
+                  running ||
+                  parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS ||
+                  !firstAvailableTarget
+                }
+                onClick={handleAddSlot}
+                title={
+                  !firstAvailableTarget
+                    ? "暂无已选模型，请在右上角「模型与 Key」勾选或添加模型"
+                    : parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS
+                      ? `最多支持 ${STAGE2_MAX_PARALLEL_MODELS} 个并行槽位`
+                      : "添加并行槽位"
+                }
+                className="h-9 gap-1 px-2.5 text-xs"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                T={temperature.toFixed(1)}
+                <Plus className="h-3.5 w-3.5" />
+                添加槽位
               </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-60 space-y-2">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="s2-temp">Temperature</Label>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {temperature.toFixed(2)}
-                </span>
-              </div>
-              <Input
-                id="s2-temp"
-                type="number"
-                min={0}
-                max={1.5}
-                step={0.1}
-                value={temperature}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) {
-                    onChangeTemperature(Math.min(1.5, Math.max(0, v)));
-                  }
-                }}
-                className="h-8 font-mono text-xs"
+            </>
+          ) : (
+            <>
+              <SingleModelSelect
+                providers={providers}
+                overrides={overrides}
+                value={singleTarget}
+                onChange={onChangeSingleTarget}
+                disabled={running}
+                ariaLabel="Stage 2 模型选择"
+                onOpenProviders={onOpenProviders}
               />
-            </PopoverContent>
-          </Popover>
+              <ModelParamsPopover
+                value={singleParams}
+                onChange={onChangeSingleParams}
+                providerId={singleTarget?.providerId}
+                disabled={running}
+                align="end"
+                ariaLabel="Stage 2 单模型调用参数"
+              />
+            </>
+          )}
 
           <Button
             type="button"
@@ -384,6 +428,17 @@ export function Stage2Panel({
       </CardHeader>
 
       <CardContent className="space-y-4 pt-4">
+        {parallelMode && (
+          <Stage2ParallelSlotsBar
+            slots={parallelSlots}
+            onChangeSlots={onChangeParallelSlots}
+            providers={providers}
+            overrides={overrides}
+            disabled={running}
+            onOpenProviders={onOpenProviders}
+          />
+        )}
+
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -799,7 +854,7 @@ export function Stage2Panel({
             <div className="space-y-2 rounded-xl border border-border bg-card p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>
-                  正在并发调用 {parallelMode ? multiTargets.length : 1} 个模型…
+                  正在并发调用 {parallelMode ? parallelSlots.length : 1} 个模型…
                 </span>
                 <span className="font-mono tabular-nums">
                   {(elapsedMs / 1000).toFixed(1)}s
@@ -814,7 +869,7 @@ export function Stage2Panel({
             <div className="space-y-2">
               {failedRuns.map((errItem) => (
                 <div
-                  key={`${errItem.providerId}:${errItem.modelId}`}
+                  key={errItem.slotId}
                   className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-900 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-100"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
@@ -823,6 +878,12 @@ export function Stage2Panel({
                       <span className="font-mono text-xs">
                         {errItem.providerId}:{errItem.modelId}
                       </span>
+                      <Badge
+                        variant="outline"
+                        className="font-mono text-[11px] font-normal tabular-nums"
+                      >
+                        {formatModelParamsSummary(errItem.params)}
+                      </Badge>
                       <Badge variant="danger">{errItem.errorCode}</Badge>
                     </div>
                     <p className="text-xs">{errItem.message}</p>
@@ -864,9 +925,11 @@ export function Stage2Panel({
                       type="button"
                       size="sm"
                       onClick={() =>
-                        onRetrySingle({
+                        onRetrySlot({
+                          slotId: errItem.slotId,
                           providerId: errItem.providerId,
                           modelId: errItem.modelId,
+                          params: errItem.params,
                         })
                       }
                     >
@@ -902,7 +965,7 @@ export function Stage2Panel({
                 </TableHeader>
                 <TableBody>
                   {successfulRuns.map((run, idx) => {
-                    const rowKey = `${run.providerId}:${run.modelId}:${idx}`;
+                    const rowKey = run.slotId || `${run.providerId}:${run.modelId}:${idx}`;
                     const expanded = Boolean(expandedRows[rowKey]);
                     const selected = idx === selectedPreviewIdx;
                     return (
@@ -916,8 +979,10 @@ export function Stage2Panel({
                           <div className="font-semibold text-foreground">
                             {run.providerId}:{run.modelId}
                           </div>
-                          <div className="text-muted-foreground">
-                            {run.latencyMs} ms
+                          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                            <span>{run.latencyMs} ms</span>
+                            <span>·</span>
+                            <span>{formatModelParamsSummary(run.params)}</span>
                           </div>
                           <TokenUsageDisplay usage={run.usage} />
                         </TableCell>

@@ -49,6 +49,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { UserRole } from "@/modules/identity-session/domain/models";
+import { formatModelParamsSummary } from "@/lib/model-params";
 import { cn } from "@/lib/utils";
 import type { ComparisonGroup, ExperimentRun } from "@/types/studio";
 
@@ -319,10 +320,10 @@ export function ComparisonPanel({
                           <div className="font-semibold text-foreground">
                             {run.providerId}:{run.modelId}
                           </div>
-                          <div className="flex items-center gap-2 text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
                             <span>{run.latencyMs} ms</span>
                             <span>·</span>
-                            <span>T={run.temperature.toFixed(1)}</span>
+                            <span>{formatModelParamsSummary(run.params)}</span>
                           </div>
                           <TokenUsageDisplay usage={run.usage} />
                         </TableCell>
@@ -470,6 +471,9 @@ export function ComparisonPanel({
                           <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
                             {run.latencyMs} ms
                           </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatModelParamsSummary(run.params)}
                         </div>
                         <TokenUsageDisplay usage={run.usage} compact />
                       </div>

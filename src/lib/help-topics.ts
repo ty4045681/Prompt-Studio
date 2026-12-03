@@ -50,12 +50,12 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopicDefinition> = {
   },
   "stage1-params": {
     id: "stage1-params",
-    title: "模型选型、温度与完整 Prompt",
+    title: "模型选型、调用参数与完整 Prompt",
     summary:
       "Stage 1 推荐选择响应快、JSON 遵循稳定的单模型；运行前建议点「完整 Prompt」核对变量替换是否符合预期。",
     bullets: [
-      "温度 T= 支持 0–1.5（默认 0.2，步长 0.1）：数值越低输出越稳重确定，越适合场景分类与 JSON 输出。",
-      "点击「完整 Prompt」可提前查看替换后的 System / User 全文以及被自动附带的段落。",
+      "支持 Temperature（0–2，默认 0.2）、推理强度以及高级区 Top P、Max Tokens、Presence/Frequency Penalty、Seed 共 7 项参数；留空即不发送，跟随模型默认。",
+      "模型下拉仅列出在右上角「模型与 Key」中已加入白名单的模型；点击「完整 Prompt」可提前核对替换后的 System / User 全文。",
       "运行后点击结果中的 Token 构成条，可展开查看输入、推理（含隐含推理）、输出与缓存命中明细。",
     ],
     anchorId: "stage1-params",
@@ -78,9 +78,9 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopicDefinition> = {
     summary:
       "Stage 2 负责生成车机推荐卡片、操作按钮与语音播报，支持多模型同题并行作答和车机效果实时预览。",
     bullets: [
-      "打开「锁定入参」可冻住 Stage 1 结论、Skill、围栏、快照和 Stage 2 模板，防止对比多模型时误改变量。",
+      "打开「锁定入参」可冻住 Stage 1 结论、Skill、围栏、快照和 Stage 2 模板，防止对比多槽位模型或参数时误改变量。",
       "围栏数据与真实数据快照默认开启「同步 Stage 1」；关闭开关后可单独在 Stage 2 修改局部数据。",
-      "切换为「多模型并行」最多一次勾选 4 个模型并发请求（单次请求超时 90 秒），失败模型可单独重试。",
+      "切换「多模型并行」可配置最多 4 个独立槽位，支持不同模型或同模型多组参数并发对比（单次超时 90 秒），支持复制槽位、同步参数到全部与按槽位重试。",
     ],
     anchorId: "stage2",
   },
@@ -104,7 +104,7 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopicDefinition> = {
     bullets: [
       "个人 API Key 在服务端采用 AES-256-GCM 加密托管并脱敏掩码显示（只写不回传明文），换设备登录自动同步。",
       "填写自定义 Base URL 时必须同时填写或保留个人 API Key，禁止借用服务端 .env 默认密钥。",
-      "点击「获取模型」或「全部刷新」会拉取服务商 /models 列表（15 秒超时），也支持手动添加模型 ID 或导入旧版单机 Key。",
+      "拉取 /models（15 秒超时）仅作为候选池，需点选、「添加筛选结果」（≤30 个）或手动加入已选白名单才会在主页下拉中显示；支持「清空已选」与导入旧版单机 Key。",
     ],
     anchorId: "providers",
   },

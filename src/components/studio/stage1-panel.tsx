@@ -10,22 +10,19 @@ import {
   FileCode2,
   Loader2,
   Play,
-  SlidersHorizontal,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
 import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
+import { ModelParamsPopover } from "@/components/studio/model-params-popover";
 import { SingleModelSelect } from "@/components/studio/model-selector";
 import { PromptEditorCard } from "@/components/studio/prompt-editor-card";
 import { PromptPreviewDialog } from "@/components/studio/prompt-preview-dialog";
 import { RawResponseDialog } from "@/components/studio/raw-response-dialog";
 import { TokenUsageDisplay } from "@/components/studio/token-usage-badge";
-import type { RemoteModelsMap, Stage1RunView } from "@/components/studio/types";
+import type { Stage1RunView } from "@/components/studio/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -37,8 +34,10 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { STAGE1_VARIABLES } from "@/lib/constants";
+import { formatModelParamsSummary } from "@/lib/model-params";
 import { detectStage1VariableUsage, renderStage1Prompt } from "@/lib/prompt-engine";
 import type {
+  ModelCallParams,
   ModelTarget,
   ProviderPublicInfo,
   ProviderUserOverridesMap,
@@ -51,11 +50,10 @@ interface Stage1PanelProps {
   readOnly?: boolean;
   providers: ProviderPublicInfo[];
   overrides: ProviderUserOverridesMap;
-  remoteModels?: RemoteModelsMap;
   target: ModelTarget | null;
   onChangeTarget: (t: ModelTarget) => void;
-  temperature: number;
-  onChangeTemperature: (t: number) => void;
+  params: ModelCallParams;
+  onChangeParams: (next: ModelCallParams) => void;
   running: boolean;
   elapsedMs: number;
   collapsed?: boolean;
@@ -77,11 +75,10 @@ export function Stage1Panel({
   readOnly = false,
   providers,
   overrides,
-  remoteModels,
   target,
   onChangeTarget,
-  temperature,
-  onChangeTemperature,
+  params,
+  onChangeParams,
   running,
   elapsedMs,
   collapsed: controlledCollapsed,
@@ -139,49 +136,21 @@ export function Stage1Panel({
           <SingleModelSelect
             providers={providers}
             overrides={overrides}
-            remoteModels={remoteModels}
             value={target}
             onChange={onChangeTarget}
             disabled={running}
             ariaLabel="Stage 1 模型选择"
+            onOpenProviders={onOpenProviders}
           />
 
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-9 gap-1 px-2.5 font-mono text-xs tabular-nums"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                T={temperature.toFixed(1)}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-60 space-y-2">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="s1-temp">Temperature</Label>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {temperature.toFixed(2)}
-                </span>
-              </div>
-              <Input
-                id="s1-temp"
-                type="number"
-                min={0}
-                max={1.5}
-                step={0.1}
-                value={temperature}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) {
-                    onChangeTemperature(Math.min(1.5, Math.max(0, v)));
-                  }
-                }}
-                className="h-8 font-mono text-xs"
-              />
-            </PopoverContent>
-          </Popover>
+          <ModelParamsPopover
+            value={params}
+            onChange={onChangeParams}
+            providerId={target?.providerId}
+            disabled={running}
+            align="end"
+            ariaLabel="Stage 1 模型调用参数"
+          />
 
           <ContextualHelpPopover topicId="stage1-params" align="end" />
 
@@ -514,7 +483,11 @@ export function Stage1Panel({
                     <div className="font-semibold text-foreground">
                       {runResult.providerId}:{runResult.modelId}
                     </div>
-                    <div>{runResult.latencyMs} ms</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{runResult.latencyMs} ms</span>
+                      <span>·</span>
+                      <span>{formatModelParamsSummary(runResult.params)}</span>
+                    </div>
                     <TokenUsageDisplay usage={runResult.usage} />
                   </TableCell>
                   <TableCell className="text-right">
