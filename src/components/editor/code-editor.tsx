@@ -65,6 +65,7 @@ import {
 } from "@/lib/editor/markdown-formatter";
 import {
   mapPreviewScrollTopToSourceLine,
+  mapProportionalScrollTop,
   mapSourceLineToPreviewScrollTop,
   normalizeScrollAnchors,
   type ScrollAnchor,
@@ -476,6 +477,13 @@ function computePreviewTargetScrollTop(
   }
 
   const totalLines = Math.max(1, view.state.doc.lines);
+  if (totalLines <= 1) {
+    return mapProportionalScrollTop(
+      scrollDOM.scrollTop,
+      editorMaxScroll,
+      previewMaxScroll,
+    );
+  }
   const docY = Math.max(0, scrollDOM.scrollTop - view.documentPadding.top);
   const block = view.lineBlockAtHeight(docY);
   const clampedPos = Math.min(Math.max(0, block.from), view.state.doc.length);
@@ -509,6 +517,13 @@ function computeEditorTargetScrollTop(
   }
 
   const totalLines = Math.max(1, view.state.doc.lines);
+  if (totalLines <= 1) {
+    return mapProportionalScrollTop(
+      previewEl.scrollTop,
+      previewMaxScroll,
+      editorMaxScroll,
+    );
+  }
   const anchors = collectPreviewAnchors(previewEl);
   const sourceLine = mapPreviewScrollTopToSourceLine(
     previewEl.scrollTop,

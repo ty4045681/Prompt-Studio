@@ -20,6 +20,7 @@ import {
   evaluateBulkAddRemoteModels,
   isProviderReady,
   mergeBulkAddRemoteModels,
+  shouldSyncProviderDraftFromOverrides,
   type RemoteModelsMap,
 } from "@/components/studio/types";
 import { Badge } from "@/components/ui/badge";
@@ -89,6 +90,7 @@ export function ProviderConfigSheet({
     Record<string, string>
   >({});
   const [saving, setSaving] = React.useState(false);
+  const [importingLegacy, setImportingLegacy] = React.useState(false);
   const [saveFeedback, setSaveFeedback] = React.useState<{
     type: "success" | "error";
     text: string;
@@ -98,6 +100,8 @@ export function ProviderConfigSheet({
   const dirtyRef = React.useRef(false);
   const draftRef = React.useRef<ProviderUserOverridesMap>(overrides);
   const clearedRef = React.useRef<Partial<Record<ProviderId, boolean>>>({});
+  const lastSyncedOverridesRef = React.useRef<ProviderUserOverridesMap>(overrides);
+  const inFlightPersistsRef = React.useRef(0);
   const persistQueueRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
 
   const setDraftSynced = (
@@ -127,12 +131,25 @@ export function ProviderConfigSheet({
   };
 
   React.useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    const syncMode = shouldSyncProviderDraftFromOverrides({
+      open,
+      wasOpen: wasOpenRef.current,
+      overridesChanged: overrides !== lastSyncedOverridesRef.current,
+      isDirty: dirtyRef.current,
+      inFlightPersists: inFlightPersistsRef.current,
+    });
+    if (syncMode === "open") {
       setDraftSynced(overrides);
       setClearedSynced({});
       setValidationErrors({});
       setSaveFeedback(null);
       dirtyRef.current = false;
+      lastSyncedOverridesRef.current = overrides;
+    } else if (syncMode === "external") {
+      setDraftSynced(overrides);
+      setClearedSynced({});
+      setValidationErrors({});
+      lastSyncedOverridesRef.current = overrides;
     }
     wasOpenRef.current = open;
   }, [open, overrides]);
@@ -155,7 +172,10 @@ export function ProviderConfigSheet({
       if (!res.ok) {
         setSaveFeedback({ type: "error", text: res.message ?? "保存渠道配置失败" });
       } else {
-        dirtyRef.current = false;
+        // Only clear dirtyRef when no newer edits occurred while this save was in flight.
+        if (draftRef.current === nextMap && clearedRef.current === nextCleared) {
+          dirtyRef.current = false;
+        }
         setDraftSynced((prev) => {
           const updated: ProviderUserOverridesMap = { ...prev };
           for (const [pid, submittedCfg] of Object.entries(nextMap)) {
@@ -188,11 +208,28 @@ export function ProviderConfigSheet({
   };
 
   const persistNow = (): Promise<boolean> => {
+    inFlightPersistsRef.current += 1;
     const nextRun = persistQueueRef.current
       .catch(() => false)
-      .then(() => executePersist(draftRef.current, clearedRef.current));
+      .then(() => executePersist(draftRef.current, clearedRef.current))
+      .finally(() => {
+        inFlightPersistsRef.current = Math.max(0, inFlightPersistsRef.current - 1);
+      });
     persistQueueRef.current = nextRun;
     return nextRun;
+  };
+
+  const handleImportLegacy = async () => {
+    if (!onImportLegacyOverrides || importingLegacy) return;
+    setImportingLegacy(true);
+    setSaveFeedback(null);
+    // Allow incoming overrides from import/bootstrap to refresh draftRef cleanly.
+    dirtyRef.current = false;
+    try {
+      await onImportLegacyOverrides();
+    } finally {
+      setImportingLegacy(false);
+    }
   };
 
   const validateProvider = (
@@ -407,10 +444,15 @@ export function ProviderConfigSheet({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void onImportLegacyOverrides()}
+                  disabled={importingLegacy}
+                  onClick={() => void handleImportLegacy()}
                   className="h-7 gap-1 px-2.5 text-xs"
                 >
-                  <UploadCloud className="h-3.5 w-3.5" />
+                  {importingLegacy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <UploadCloud className="h-3.5 w-3.5" />
+                  )}
                   导入到当前账号
                 </Button>
               </div>

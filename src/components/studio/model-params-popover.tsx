@@ -11,6 +11,7 @@ import {
   DEFAULT_MODEL_PARAMS,
   REASONING_EFFORT_VALUES,
   countAdvancedModelParams,
+  evaluateOptionalNumericInput,
   formatModelParamsSummary,
   getProviderParamHint,
   sanitizeModelParams,
@@ -41,8 +42,27 @@ const REASONING_OPTIONS: Array<{
   })),
 ];
 
+type NumericParamKey =
+  | "temperature"
+  | "topP"
+  | "maxTokens"
+  | "presencePenalty"
+  | "frequencyPenalty"
+  | "seed";
+
+type NumericFieldFlushResult = {
+  hasUpdate: boolean;
+  nextValue: number | undefined;
+};
+
+type RegisterFieldFlusher = (
+  fieldKey: NumericParamKey,
+  flusher: (() => NumericFieldFlushResult) | null,
+) => void;
+
 interface OptionalNumberFieldProps {
   id: string;
+  fieldKey: NumericParamKey;
   label: string;
   value: number | undefined;
   min: number;
@@ -53,10 +73,12 @@ interface OptionalNumberFieldProps {
   showClearWhenDefined?: boolean;
   resetNonce: number;
   onCommit: (next: number | undefined) => void;
+  registerFlusher: RegisterFieldFlusher;
 }
 
 function OptionalNumberField({
   id,
+  fieldKey,
   label,
   value,
   min,
@@ -67,10 +89,13 @@ function OptionalNumberField({
   showClearWhenDefined = false,
   resetNonce,
   onCommit,
+  registerFlusher,
 }: OptionalNumberFieldProps) {
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const [pendingHint, setPendingHint] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    setPendingHint(null);
     const el = inputRef.current;
     if (!el) return;
     if (value === undefined) {
@@ -85,47 +110,81 @@ function OptionalNumberField({
     }
   }, [value, resetNonce]);
 
+  const resolveAndNormalizeDomValue = React.useCallback((): NumericFieldFlushResult => {
+    const el = inputRef.current;
+    setPendingHint(null);
+    if (!el) {
+      return { hasUpdate: false, nextValue: value };
+    }
+    if (el.validity?.badInput) {
+      el.value = value !== undefined ? String(value) : "";
+      return { hasUpdate: false, nextValue: value };
+    }
+    const evaluated = evaluateOptionalNumericInput(el.value, {
+      min,
+      max,
+      integerOnly,
+    });
+    if (evaluated.kind === "empty") {
+      return {
+        hasUpdate: value !== undefined,
+        nextValue: undefined,
+      };
+    }
+    if (evaluated.kind === "invalid") {
+      el.value = value !== undefined ? String(value) : "";
+      return { hasUpdate: false, nextValue: value };
+    }
+    const normalized = evaluated.value;
+    el.value = String(normalized);
+    return {
+      hasUpdate: normalized !== value,
+      nextValue: normalized,
+    };
+  }, [value, min, max, integerOnly]);
+
+  React.useEffect(() => {
+    registerFlusher(fieldKey, resolveAndNormalizeDomValue);
+    return () => {
+      registerFlusher(fieldKey, null);
+    };
+  }, [fieldKey, registerFlusher, resolveAndNormalizeDomValue]);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.validity?.badInput) {
+      setPendingHint("请输入有效数字");
       return;
     }
-    const raw = e.target.value.trim();
-    if (raw === "") {
+    const evaluated = evaluateOptionalNumericInput(e.target.value, {
+      min,
+      max,
+      integerOnly,
+    });
+    if (evaluated.kind === "empty") {
+      setPendingHint(null);
       onCommit(undefined);
       return;
     }
-    const num = Number(raw);
-    if (!Number.isFinite(num)) return;
-    if (integerOnly && !Number.isInteger(num)) return;
-    if (num < min || num > max) return;
-    onCommit(num === 0 ? 0 : num);
+    if (evaluated.kind === "valid") {
+      setPendingHint(null);
+      onCommit(evaluated.value);
+      return;
+    }
+    if (evaluated.kind === "clamped") {
+      setPendingHint(
+        evaluated.reason === "range"
+          ? `超出范围，失焦或关闭将修正为 ${evaluated.value}`
+          : `需为整数，失焦或关闭将修正为 ${evaluated.value}`,
+      );
+      return;
+    }
+    setPendingHint("请输入有效数字");
   };
 
   const handleBlur = () => {
-    const el = inputRef.current;
-    if (!el) return;
-    if (el.validity?.badInput) {
-      el.value = value !== undefined ? String(value) : "";
-      return;
-    }
-    const raw = el.value.trim();
-    if (raw === "") {
-      onCommit(undefined);
-      return;
-    }
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) {
-      el.value = value !== undefined ? String(value) : "";
-      return;
-    }
-    let clamped = Math.min(max, Math.max(min, parsed));
-    if (integerOnly) {
-      clamped = Math.round(clamped);
-    }
-    const normalized = clamped === 0 ? 0 : Number(clamped.toFixed(4));
-    el.value = String(normalized);
-    if (normalized !== value) {
-      onCommit(normalized);
+    const { hasUpdate, nextValue } = resolveAndNormalizeDomValue();
+    if (hasUpdate) {
+      onCommit(nextValue);
     }
   };
 
@@ -139,6 +198,7 @@ function OptionalNumberField({
           <button
             type="button"
             onClick={() => {
+              setPendingHint(null);
               if (inputRef.current) {
                 inputRef.current.value = "";
               }
@@ -162,8 +222,16 @@ function OptionalNumberField({
         placeholder={placeholder}
         onChange={handleChange}
         onBlur={handleBlur}
-        className="h-8 font-mono text-xs tabular-nums"
+        className={cn(
+          "h-8 font-mono text-xs tabular-nums",
+          pendingHint && "border-amber-400 focus-visible:ring-amber-400/40",
+        )}
       />
+      {pendingHint && (
+        <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+          {pendingHint}
+        </p>
+      )}
     </div>
   );
 }
@@ -183,6 +251,41 @@ export function ModelParamsPopover({
   const [resetNonce, setResetNonce] = React.useState(0);
 
   const cleanValue = React.useMemo(() => sanitizeModelParams(value), [value]);
+  const latestCleanValueRef = React.useRef<ModelCallParams>(cleanValue);
+  latestCleanValueRef.current = cleanValue;
+  const fieldFlushersRef = React.useRef<Map<NumericParamKey, () => NumericFieldFlushResult>>(
+    new Map(),
+  );
+
+  const registerFlusher = React.useCallback<RegisterFieldFlusher>((fieldKey, flusher) => {
+    if (flusher) {
+      fieldFlushersRef.current.set(fieldKey, flusher);
+    } else {
+      fieldFlushersRef.current.delete(fieldKey);
+    }
+  }, []);
+
+  const flushPendingFields = React.useCallback(() => {
+    if (fieldFlushersRef.current.size === 0) return;
+    const next: ModelCallParams = { ...latestCleanValueRef.current };
+    let changed = false;
+    for (const [fieldKey, flusher] of fieldFlushersRef.current.entries()) {
+      const res = flusher();
+      if (!res.hasUpdate) continue;
+      changed = true;
+      if (res.nextValue === undefined) {
+        delete next[fieldKey];
+      } else {
+        next[fieldKey] = res.nextValue;
+      }
+    }
+    if (changed) {
+      const sanitized = sanitizeModelParams(next);
+      latestCleanValueRef.current = sanitized;
+      onChange(sanitized);
+    }
+  }, [onChange]);
+
   const summary = React.useMemo(
     () => formatModelParamsSummary(cleanValue),
     [cleanValue],
@@ -197,9 +300,12 @@ export function ModelParamsPopover({
   );
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      flushPendingFields();
+    }
     setOpen(nextOpen);
     if (nextOpen) {
-      setAdvancedOpen(countAdvancedModelParams(cleanValue) > 0);
+      setAdvancedOpen(countAdvancedModelParams(latestCleanValueRef.current) > 0);
     }
   };
 
@@ -207,13 +313,15 @@ export function ModelParamsPopover({
     key: K,
     nextVal: ModelCallParams[K],
   ) => {
-    const next: ModelCallParams = { ...cleanValue };
+    const next: ModelCallParams = { ...latestCleanValueRef.current };
     if (nextVal === undefined) {
       delete next[key];
     } else {
       next[key] = nextVal;
     }
-    onChange(sanitizeModelParams(next));
+    const sanitized = sanitizeModelParams(next);
+    latestCleanValueRef.current = sanitized;
+    onChange(sanitized);
   };
 
   return (
@@ -244,6 +352,7 @@ export function ModelParamsPopover({
         <div className="space-y-3">
           <OptionalNumberField
             id={`${baseId}-temperature`}
+            fieldKey="temperature"
             label="Temperature (0–2)"
             value={cleanValue.temperature}
             min={0}
@@ -253,6 +362,7 @@ export function ModelParamsPopover({
             showClearWhenDefined
             resetNonce={resetNonce}
             onCommit={(v) => updateParam("temperature", v)}
+            registerFlusher={registerFlusher}
           />
 
           <div className="space-y-1.5">
@@ -292,7 +402,12 @@ export function ModelParamsPopover({
           <button
             type="button"
             aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((prev) => !prev)}
+            onClick={() => {
+              if (advancedOpen) {
+                flushPendingFields();
+              }
+              setAdvancedOpen((prev) => !prev);
+            }}
             className="flex w-full cursor-pointer items-center justify-between rounded-md py-1 text-left text-xs font-medium text-foreground transition-colors hover:text-primary"
           >
             <span className="flex items-center gap-1.5">
@@ -320,6 +435,7 @@ export function ModelParamsPopover({
             <div className="mt-2.5 grid grid-cols-2 gap-2.5">
               <OptionalNumberField
                 id={`${baseId}-topP`}
+                fieldKey="topP"
                 label="Top P (0–1)"
                 value={cleanValue.topP}
                 min={0}
@@ -327,9 +443,11 @@ export function ModelParamsPopover({
                 step={0.05}
                 resetNonce={resetNonce}
                 onCommit={(v) => updateParam("topP", v)}
+                registerFlusher={registerFlusher}
               />
               <OptionalNumberField
                 id={`${baseId}-maxTokens`}
+                fieldKey="maxTokens"
                 label="Max Tokens"
                 value={cleanValue.maxTokens}
                 min={1}
@@ -338,9 +456,11 @@ export function ModelParamsPopover({
                 integerOnly
                 resetNonce={resetNonce}
                 onCommit={(v) => updateParam("maxTokens", v)}
+                registerFlusher={registerFlusher}
               />
               <OptionalNumberField
                 id={`${baseId}-presencePenalty`}
+                fieldKey="presencePenalty"
                 label="Presence (-2–2)"
                 value={cleanValue.presencePenalty}
                 min={-2}
@@ -348,9 +468,11 @@ export function ModelParamsPopover({
                 step={0.1}
                 resetNonce={resetNonce}
                 onCommit={(v) => updateParam("presencePenalty", v)}
+                registerFlusher={registerFlusher}
               />
               <OptionalNumberField
                 id={`${baseId}-frequencyPenalty`}
+                fieldKey="frequencyPenalty"
                 label="Frequency (-2–2)"
                 value={cleanValue.frequencyPenalty}
                 min={-2}
@@ -358,10 +480,12 @@ export function ModelParamsPopover({
                 step={0.1}
                 resetNonce={resetNonce}
                 onCommit={(v) => updateParam("frequencyPenalty", v)}
+                registerFlusher={registerFlusher}
               />
               <div className="col-span-2">
                 <OptionalNumberField
                   id={`${baseId}-seed`}
+                  fieldKey="seed"
                   label="Seed (0–2147483647)"
                   value={cleanValue.seed}
                   min={0}
@@ -370,6 +494,7 @@ export function ModelParamsPopover({
                   integerOnly
                   resetNonce={resetNonce}
                   onCommit={(v) => updateParam("seed", v)}
+                  registerFlusher={registerFlusher}
                 />
               </div>
             </div>
@@ -382,8 +507,10 @@ export function ModelParamsPopover({
             variant="outline"
             size="sm"
             onClick={() => {
+              const next = { ...DEFAULT_MODEL_PARAMS };
+              latestCleanValueRef.current = next;
               setResetNonce((n) => n + 1);
-              onChange({ ...DEFAULT_MODEL_PARAMS });
+              onChange(next);
             }}
             className="h-7 flex-1 px-2 text-xs"
           >
@@ -394,6 +521,7 @@ export function ModelParamsPopover({
             variant="ghost"
             size="sm"
             onClick={() => {
+              latestCleanValueRef.current = {};
               setResetNonce((n) => n + 1);
               onChange({});
             }}

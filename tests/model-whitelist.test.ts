@@ -4,6 +4,7 @@ import {
   getProviderModels,
   listAvailableWhitelistTargets,
   mergeBulkAddRemoteModels,
+  shouldSyncProviderDraftFromOverrides,
 } from "@/components/studio/types";
 import type { ProviderPublicInfo } from "@/types/studio";
 
@@ -103,5 +104,60 @@ describe("strict model whitelist and drawer bulk-add helpers (Review Focus #4)",
       { providerId: "openai", modelId: "gpt-4.1" },
       { providerId: "openai", modelId: "gpt-4.1-mini" },
     ]);
+  });
+
+  it("syncs drawer draft on open and external overrides update after legacy import unless dirty or saving", () => {
+    expect(
+      shouldSyncProviderDraftFromOverrides({
+        open: false,
+        wasOpen: false,
+        overridesChanged: true,
+        isDirty: false,
+        inFlightPersists: 0,
+      }),
+    ).toBe("none");
+
+    expect(
+      shouldSyncProviderDraftFromOverrides({
+        open: true,
+        wasOpen: false,
+        overridesChanged: false,
+        isDirty: true,
+        inFlightPersists: 0,
+      }),
+    ).toBe("open");
+
+    // Drawer already open, legacy import updates overrides externally -> must sync draft
+    expect(
+      shouldSyncProviderDraftFromOverrides({
+        open: true,
+        wasOpen: true,
+        overridesChanged: true,
+        isDirty: false,
+        inFlightPersists: 0,
+      }),
+    ).toBe("external");
+
+    // Drawer open with unsaved edits -> do not clobber draft
+    expect(
+      shouldSyncProviderDraftFromOverrides({
+        open: true,
+        wasOpen: true,
+        overridesChanged: true,
+        isDirty: true,
+        inFlightPersists: 0,
+      }),
+    ).toBe("none");
+
+    // Drawer open with in-flight persist -> do not clobber queued rapid edits
+    expect(
+      shouldSyncProviderDraftFromOverrides({
+        open: true,
+        wasOpen: true,
+        overridesChanged: true,
+        isDirty: false,
+        inFlightPersists: 1,
+      }),
+    ).toBe("none");
   });
 });

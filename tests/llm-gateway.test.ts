@@ -523,6 +523,47 @@ describe("llm-gateway credentials and calls", () => {
     expect(swapCalls[1].max_completion_tokens).toBe(256);
     expect("max_tokens" in swapCalls[1]).toBe(false);
 
+    // Also swaps max_tokens -> max_completion_tokens when 400 error only mentions 'max_tokens'
+    const swapOnlyMaxTokensCalls: Record<string, unknown>[] = [];
+    const swapOnlyMaxTokensFetch: typeof fetch = async (_input, init) => {
+      swapOnlyMaxTokensCalls.push(
+        JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      );
+      if (swapOnlyMaxTokensCalls.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { message: "Unsupported parameter: 'max_tokens'" },
+          }),
+          { status: 400 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "{\"swappedOnlyMaxTokens\":true}" } }],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const swappedOnlyRes = await callChatCompletion({
+      providerId: "openrouter",
+      modelId: "openai/o3-mini",
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      params: { maxTokens: 512 },
+      credentials: {
+        apiKey: "or-key",
+        baseUrl: "https://openrouter.ai/api/v1",
+        keySource: "user",
+      },
+      fetchImpl: swapOnlyMaxTokensFetch,
+    });
+    expect(swappedOnlyRes.content).toBe("{\"swappedOnlyMaxTokens\":true}");
+    expect(swapOnlyMaxTokensCalls).toHaveLength(2);
+    expect(swapOnlyMaxTokensCalls[0].max_tokens).toBe(512);
+    expect("max_tokens" in swapOnlyMaxTokensCalls[1]).toBe(false);
+    expect(swapOnlyMaxTokensCalls[1].max_completion_tokens).toBe(512);
+
     // Does NOT retry on max_completion_tokens text if params.maxTokens was not sent
     const noMaxTokensCalls: Record<string, unknown>[] = [];
     const noMaxTokensFetch: typeof fetch = async (_input, init) => {

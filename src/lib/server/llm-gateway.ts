@@ -415,7 +415,7 @@ export async function callChatCompletion(options: {
     if (
       sanitizedParams.maxTokens !== undefined &&
       !maxTokensKeySwapped &&
-      /max_completion_tokens/i.test(attempt.text)
+      /max_completion_tokens|\bmax_tokens\b/i.test(attempt.text)
     ) {
       maxTokensKey =
         maxTokensKey === "max_completion_tokens" ? "max_tokens" : "max_completion_tokens";

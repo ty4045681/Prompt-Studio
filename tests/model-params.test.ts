@@ -6,6 +6,7 @@ import {
   areModelParamsEqual,
   countAdvancedModelParams,
   duplicateStage2Slot,
+  evaluateOptionalNumericInput,
   formatModelParamsSummary,
   generateSlotId,
   getProviderParamHint,
@@ -167,5 +168,49 @@ describe("model-params pure helpers", () => {
       { slotId: "slot_b", modelId: "qwen-max", ok: true },
       { slotId: "slot_c", modelId: "qwen-plus", ok: true },
     ]);
+  });
+
+  it("evaluates optional numeric inputs with range/integer clamping and -0 normalization", () => {
+    expect(evaluateOptionalNumericInput("   ", { min: 0, max: 2 })).toEqual({
+      kind: "empty",
+    });
+    expect(evaluateOptionalNumericInput("-0", { min: 0, max: 2 })).toEqual({
+      kind: "valid",
+      value: 0,
+    });
+    expect(evaluateOptionalNumericInput("0.75", { min: 0, max: 2 })).toEqual({
+      kind: "valid",
+      value: 0.75,
+    });
+    expect(evaluateOptionalNumericInput("3.5", { min: 0, max: 2 })).toEqual({
+      kind: "clamped",
+      value: 2,
+      reason: "range",
+    });
+    expect(evaluateOptionalNumericInput("-5", { min: -2, max: 2 })).toEqual({
+      kind: "clamped",
+      value: -2,
+      reason: "range",
+    });
+    expect(
+      evaluateOptionalNumericInput("12.6", { min: 1, max: 131072, integerOnly: true }),
+    ).toEqual({
+      kind: "clamped",
+      value: 13,
+      reason: "integer",
+    });
+    expect(
+      evaluateOptionalNumericInput("200000", { min: 1, max: 131072, integerOnly: true }),
+    ).toEqual({
+      kind: "clamped",
+      value: 131072,
+      reason: "range",
+    });
+    expect(evaluateOptionalNumericInput("Infinity", { min: 0, max: 2 })).toEqual({
+      kind: "invalid",
+    });
+    expect(evaluateOptionalNumericInput("abc", { min: 0, max: 2 })).toEqual({
+      kind: "invalid",
+    });
   });
 });

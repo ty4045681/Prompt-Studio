@@ -5,6 +5,7 @@ import { MarkdownPreview } from "@/components/editor/markdown-preview";
 import { STAGE1_VARIABLES } from "@/lib/constants";
 import {
   mapPreviewScrollTopToSourceLine,
+  mapProportionalScrollTop,
   mapSourceLineToPreviewScrollTop,
   normalizeScrollAnchors,
   type ScrollAnchor,
@@ -64,6 +65,16 @@ describe("markdown split-view scroll-sync math (Review Focus #5)", () => {
     expect(mapSourceLineToPreviewScrollTop(99, 20, paddedAnchors, 500)).toBe(500);
     expect(mapPreviewScrollTopToSourceLine(Number.NaN, 500, 20, paddedAnchors)).toBe(1);
     expect(mapPreviewScrollTopToSourceLine(999, 500, 20, paddedAnchors)).toBe(20);
+  });
+
+  it("maps single-line wrapped documents proportionally without NaN", () => {
+    expect(mapProportionalScrollTop(0, 400, 800)).toBe(0);
+    expect(mapProportionalScrollTop(200, 400, 800)).toBe(400);
+    expect(mapProportionalScrollTop(500, 400, 800)).toBe(800);
+    expect(mapProportionalScrollTop(100, 0, 800)).toBe(0);
+    expect(mapProportionalScrollTop(100, 400, 0)).toBe(0);
+    expect(mapProportionalScrollTop(Number.NaN, 400, 800)).toBe(0);
+    expect(mapProportionalScrollTop(-50, 400, 800)).toBe(0);
   });
 });
 

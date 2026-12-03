@@ -48,6 +48,33 @@ export function normalizeScrollAnchors(raw: ScrollAnchor[]): ScrollAnchor[] {
 }
 
 /**
+ * Proportional scroll-top fallback used when a document has at most 1 logical line
+ * (e.g. a very long wrapped single paragraph).
+ */
+export function mapProportionalScrollTop(
+  sourceScrollTop: number,
+  sourceMaxScroll: number,
+  targetMaxScroll: number,
+): number {
+  const safeTargetMax = Number.isFinite(targetMaxScroll)
+    ? Math.max(0, targetMaxScroll)
+    : 0;
+  const safeSourceMax = Number.isFinite(sourceMaxScroll)
+    ? Math.max(0, sourceMaxScroll)
+    : 0;
+  if (
+    safeTargetMax <= 0 ||
+    safeSourceMax <= 0 ||
+    !Number.isFinite(sourceScrollTop) ||
+    sourceScrollTop <= 0
+  ) {
+    return 0;
+  }
+  const ratio = clamp(sourceScrollTop / safeSourceMax, 0, 1);
+  return clamp(ratio * safeTargetMax, 0, safeTargetMax);
+}
+
+/**
  * Map a 1-based (possibly fractional) source line number to a preview `scrollTop` offset.
  */
 export function mapSourceLineToPreviewScrollTop(

@@ -168,6 +168,38 @@ export function mergeBulkAddRemoteModels(
   return [...currentCustomModels, ...evaluation.addable];
 }
 
+export type ProviderDraftSyncMode = "open" | "external" | "none";
+
+export interface ProviderDraftSyncArgs {
+  open: boolean;
+  wasOpen: boolean;
+  overridesChanged: boolean;
+  isDirty: boolean;
+  inFlightPersists: number;
+}
+
+/**
+ * Determine whether `ProviderConfigSheet` should re-sync its local draft from `overrides`.
+ */
+export function shouldSyncProviderDraftFromOverrides({
+  open,
+  wasOpen,
+  overridesChanged,
+  isDirty,
+  inFlightPersists,
+}: ProviderDraftSyncArgs): ProviderDraftSyncMode {
+  if (!open) {
+    return "none";
+  }
+  if (!wasOpen) {
+    return "open";
+  }
+  if (overridesChanged && !isDirty && inFlightPersists === 0) {
+    return "external";
+  }
+  return "none";
+}
+
 export function encodeModelTarget(target: ModelTarget): string {
   return `${target.providerId}::${target.modelId}`;
 }

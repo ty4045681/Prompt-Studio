@@ -221,6 +221,51 @@ export function getProviderParamHint(providerId?: ProviderId): string {
   return PROVIDER_PARAM_HINTS[providerId] ?? DEFAULT_PROVIDER_PARAM_HINT;
 }
 
+export interface NumericFieldBounds {
+  min: number;
+  max: number;
+  integerOnly?: boolean;
+}
+
+export type NumericInputEvaluation =
+  | { kind: "empty" }
+  | { kind: "valid"; value: number }
+  | { kind: "clamped"; value: number; reason: "range" | "integer" }
+  | { kind: "invalid" };
+
+/**
+ * Evaluate a raw numeric input string against field bounds, returning either
+ * an exact valid value, a clamped/rounded fallback value, empty, or invalid.
+ */
+export function evaluateOptionalNumericInput(
+  raw: string,
+  { min, max, integerOnly = false }: NumericFieldBounds,
+): NumericInputEvaluation {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { kind: "empty" };
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) {
+    return { kind: "invalid" };
+  }
+  const inRange = num >= min && num <= max;
+  const intOk = !integerOnly || Number.isInteger(num);
+  if (inRange && intOk) {
+    return { kind: "valid", value: num === 0 ? 0 : num };
+  }
+  let clamped = Math.min(max, Math.max(min, num));
+  if (integerOnly) {
+    clamped = Math.round(clamped);
+  }
+  const normalized = clamped === 0 ? 0 : Number(clamped.toFixed(4));
+  return {
+    kind: "clamped",
+    value: normalized,
+    reason: !inRange ? "range" : "integer",
+  };
+}
+
 /**
  * Generate a short unique slot ID safe in both Node (Vitest) and browser environments.
  */
