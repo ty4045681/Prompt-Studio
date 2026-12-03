@@ -80,6 +80,7 @@ export interface EditorSearchPanelProps {
   readOnly: boolean;
   replaceExpanded: boolean;
   onToggleReplace: (open: boolean) => void;
+  focusSignal: number;
   revision: number;
   onRequestClose: () => void;
 }
@@ -89,6 +90,7 @@ export function EditorSearchPanel({
   readOnly,
   replaceExpanded,
   onToggleReplace,
+  focusSignal,
   revision,
   onRequestClose,
 }: EditorSearchPanelProps) {
@@ -103,7 +105,7 @@ export function EditorSearchPanel({
 
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // Sync query state when Mod+F / Mod+H updates SearchQuery externally
+  // Sync external pre-filled SearchQuery and focus/select ONLY on explicit open/refocus signal
   React.useEffect(() => {
     const q = getSearchQuery(view.state);
     setSearchText(q.search);
@@ -111,15 +113,13 @@ export function EditorSearchPanel({
     setCaseSensitive(q.caseSensitive);
     setWholeWord(q.wholeWord);
     setRegexp(q.regexp);
-  }, [view, revision]);
 
-  React.useEffect(() => {
     const el = searchInputRef.current;
     if (el) {
       el.focus();
       el.select();
     }
-  }, [revision]);
+  }, [view, focusSignal]);
 
   const commitQuery = React.useCallback(
     (next: {

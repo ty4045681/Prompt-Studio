@@ -163,7 +163,9 @@ export function MarkdownPreview({
               return <code className={cn("font-mono", codeClassName)}>{children}</code>;
             }
 
-            const rawText = String(children ?? "");
+            const rawText = Array.isArray(children)
+              ? children.join("")
+              : String(children ?? "");
             const varKey = extractPreviewVariableKey(rawText, sentinelPrefix);
             if (varKey !== null) {
               const isKnown = !variableMap || variableMap.has(varKey);

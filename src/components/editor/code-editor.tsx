@@ -1,15 +1,75 @@
 "use client";
 
 import * as React from "react";
+import * as ReactDOM from "react-dom";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import {
+  autocompletion,
+  closeCompletion,
+  completionStatus,
+  type CompletionSource,
+} from "@codemirror/autocomplete";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { EditorView } from "@codemirror/view";
+import {
+  foldAll,
+  foldGutter,
+  HighlightStyle,
+  syntaxHighlighting,
+  unfoldAll,
+} from "@codemirror/language";
+import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
+import {
+  closeSearchPanel,
+  findNext,
+  findPrevious,
+  getSearchQuery,
+  openSearchPanel,
+  search,
+  searchPanelOpen,
+  SearchQuery,
+  selectNextOccurrence,
+  setSearchQuery,
+} from "@codemirror/search";
+import { Prec, RangeSetBuilder, type Extension } from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  keymap,
+  ViewPlugin,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useTheme } from "next-themes";
+import { EditorFullscreenDialog } from "@/components/editor/editor-fullscreen-dialog";
+import { EditorSearchPanel } from "@/components/editor/editor-search-panel";
+import {
+  EditorToolbar,
+  type EditorToolbarMode,
+  type EditorViewMode,
+} from "@/components/editor/editor-toolbar";
+import { MarkdownPreview } from "@/components/editor/markdown-preview";
 import { useFontSize } from "@/components/font-size-provider";
+import { Button } from "@/components/ui/button";
+import {
+  createJsonCompletionSource,
+  createMarkdownSnippetCompletionSource,
+  createPromptVariableCompletionSource,
+} from "@/lib/editor/completion-sources";
+import { formatJsonText, parseJsonDiagnostic } from "@/lib/editor/json-diagnostics";
+import {
+  applyMarkdownCommand,
+  formatMarkdownWithPrettier,
+  type MarkdownToolbarCommand,
+} from "@/lib/editor/markdown-formatter";
+import {
+  scanTemplateVariables,
+  type EditorVariableSpec,
+} from "@/lib/editor/variable-highlight";
 import { cn } from "@/lib/utils";
+
+export type { EditorVariableSpec };
 
 export interface CodeEditorHandle {
   insertAtCursor: (snippet: string) => void;
@@ -17,7 +77,7 @@ export interface CodeEditorHandle {
 
 export type CodeEditorLanguage = "markdown" | "json" | "text";
 
-interface CodeEditorProps {
+export interface CodeEditorProps {
   value: string;
   onChange?: (val: string) => void;
   language?: CodeEditorLanguage;
@@ -28,6 +88,12 @@ interface CodeEditorProps {
   placeholder?: string;
   className?: string;
   ariaLabel?: string;
+  variables?: readonly EditorVariableSpec[];
+  accent?: "stage1" | "stage2" | "default";
+  toolbarMode?: EditorToolbarMode;
+  title?: string;
+  defaultViewMode?: EditorViewMode;
+  enableFullscreen?: boolean;
 }
 
 const lightSyntax = syntaxHighlighting(
@@ -83,7 +149,7 @@ const darkSyntax = syntaxHighlighting(
 );
 
 /**
- * Build a CodeMirror 6 theme aligned with the page light/dark palette and font variables.
+ * Build a CodeMirror 6 theme aligned with the page light/dark palette, font variables, tooltips, and diagnostics.
  */
 export function buildEditorTheme(isDark: boolean, readOnly: boolean) {
   const bg = readOnly
@@ -96,11 +162,17 @@ export function buildEditorTheme(isDark: boolean, readOnly: boolean) {
   const fg = isDark ? "#f1f5f9" : "#0f172a";
   const gutterBg = isDark ? "#0b1120" : "#f1f5f9";
   const gutterFg = isDark ? "#64748b" : "#94a3b8";
+  const borderCol = isDark ? "#1e293b" : "#e2e8f0";
   const activeLine = isDark ? "rgba(59, 130, 246, 0.1)" : "rgba(37, 99, 235, 0.05)";
   const selectionBg = isDark ? "rgba(59, 130, 246, 0.28)" : "rgba(37, 99, 235, 0.16)";
   const cursorColor = isDark ? "#93c5fd" : "#2563eb";
   const bracketBg = isDark ? "rgba(59, 130, 246, 0.22)" : "rgba(37, 99, 235, 0.14)";
-  const bracketOutline = isDark ? "1px solid rgba(147, 197, 253, 0.45)" : "1px solid rgba(37, 99, 235, 0.35)";
+  const bracketOutline = isDark
+    ? "1px solid rgba(147, 197, 253, 0.45)"
+    : "1px solid rgba(37, 99, 235, 0.35)";
+  const tooltipBg = isDark ? "#111827" : "#ffffff";
+  const tooltipSelectedBg = isDark ? "#172554" : "#eff6ff";
+  const tooltipSelectedFg = isDark ? "#bfdbfe" : "#1e40af";
 
   return EditorView.theme(
     {
@@ -126,8 +198,21 @@ export function buildEditorTheme(isDark: boolean, readOnly: boolean) {
       ".cm-gutters": {
         backgroundColor: gutterBg,
         color: gutterFg,
-        borderRight: isDark ? "1px solid #1e293b" : "1px solid #e2e8f0",
+        borderRight: `1px solid ${borderCol}`,
         fontSize: "var(--editor-gutter-size, 11px)",
+      },
+      ".cm-foldGutter .cm-gutterElement": {
+        padding: "0 4px",
+        cursor: "pointer",
+        color: gutterFg,
+      },
+      ".cm-foldPlaceholder": {
+        backgroundColor: isDark ? "#1e293b" : "#e2e8f0",
+        border: `1px solid ${borderCol}`,
+        color: isDark ? "#94a3b8" : "#475569",
+        borderRadius: "4px",
+        padding: "0 4px",
+        margin: "0 2px",
       },
       ".cm-activeLine": {
         backgroundColor: readOnly ? "transparent" : activeLine,
@@ -155,10 +240,10 @@ export function buildEditorTheme(isDark: boolean, readOnly: boolean) {
         color: fg,
       },
       ".cm-panels.cm-panels-top": {
-        borderBottom: isDark ? "1px solid #1e293b" : "1px solid #e2e8f0",
+        borderBottom: `1px solid ${borderCol}`,
       },
       ".cm-panels.cm-panels-bottom": {
-        borderTop: isDark ? "1px solid #1e293b" : "1px solid #e2e8f0",
+        borderTop: `1px solid ${borderCol}`,
       },
       ".cm-searchMatch": {
         backgroundColor: isDark ? "rgba(250, 204, 21, 0.22)" : "rgba(250, 204, 21, 0.35)",
@@ -166,8 +251,737 @@ export function buildEditorTheme(isDark: boolean, readOnly: boolean) {
       ".cm-searchMatch.cm-searchMatch-selected": {
         backgroundColor: isDark ? "rgba(251, 146, 60, 0.36)" : "rgba(251, 146, 60, 0.45)",
       },
+      ".cm-tooltip": {
+        zIndex: "58",
+        backgroundColor: tooltipBg,
+        color: fg,
+        border: `1px solid ${borderCol}`,
+        borderRadius: "10px",
+        boxShadow: isDark
+          ? "0 10px 25px -5px rgba(0, 0, 0, 0.6)"
+          : "0 10px 25px -5px rgba(15, 23, 42, 0.14)",
+        fontSize: "var(--editor-font-size, 13px)",
+        overflow: "hidden",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+        fontFamily:
+          'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        maxHeight: "220px",
+        minWidth: "220px",
+        padding: "4px",
+      },
+      ".cm-tooltip-autocomplete > ul > li": {
+        borderRadius: "6px",
+        padding: "4px 8px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "12px",
+      },
+      ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+        backgroundColor: tooltipSelectedBg,
+        color: tooltipSelectedFg,
+      },
+      ".cm-completionLabel": {
+        fontWeight: "500",
+      },
+      ".cm-completionDetail": {
+        fontSize: "0.85em",
+        fontStyle: "normal",
+        color: isDark ? "#94a3b8" : "#64748b",
+        marginLeft: "8px",
+      },
+      ".cm-completionMatchedText": {
+        textDecoration: "none",
+        fontWeight: "700",
+        color: isDark ? "#93c5fd" : "#2563eb",
+      },
+      ".cm-completionInfo": {
+        padding: "6px 10px",
+        fontSize: "12px",
+        color: isDark ? "#cbd5e1" : "#334155",
+      },
+      ".cm-lintRange-error": {
+        backgroundImage: "none",
+        textDecoration: "underline wavy #ef4444",
+        textUnderlineOffset: "3px",
+      },
+      ".cm-lint-marker-error": {
+        content: '"●"',
+        color: "#ef4444",
+      },
+      ".cm-tooltip-lint": {
+        padding: "6px 10px",
+        fontSize: "12px",
+      },
+      ".cm-prompt-var-valid": {
+        borderRadius: "4px",
+        padding: "0 2px",
+        fontWeight: "600",
+        backgroundColor: isDark ? "rgba(59, 130, 246, 0.2)" : "rgba(37, 99, 235, 0.1)",
+        color: isDark ? "#93c5fd" : "#1d4ed8",
+      },
+      ".cm-prompt-var-stage1": {
+        borderRadius: "4px",
+        padding: "0 2px",
+        fontWeight: "600",
+        backgroundColor: isDark ? "rgba(37, 99, 235, 0.24)" : "rgba(37, 99, 235, 0.11)",
+        color: isDark ? "#93c5fd" : "#1d4ed8",
+      },
+      ".cm-prompt-var-stage2": {
+        borderRadius: "4px",
+        padding: "0 2px",
+        fontWeight: "600",
+        backgroundColor: isDark ? "rgba(20, 184, 166, 0.22)" : "rgba(13, 148, 136, 0.12)",
+        color: isDark ? "#5eead4" : "#0f766e",
+      },
+      ".cm-prompt-var-unknown": {
+        borderRadius: "4px",
+        padding: "0 2px",
+        backgroundColor: isDark ? "rgba(245, 158, 11, 0.16)" : "rgba(245, 158, 11, 0.14)",
+        color: isDark ? "#fcd34d" : "#b45309",
+        textDecoration: "underline dashed currentColor",
+        textUnderlineOffset: "3px",
+      },
     },
     { dark: isDark },
+  );
+}
+
+/**
+ * Create a ViewPlugin extension that highlights `{{variable}}` tokens inside visible editor ranges.
+ */
+export function createPromptVariableHighlightExtension(
+  variables?: readonly EditorVariableSpec[],
+  accent: "stage1" | "stage2" | "default" = "default",
+): Extension {
+  if (!variables || variables.length === 0) {
+    return [];
+  }
+
+  const allowedKeys = new Set(variables.map((v) => v.key));
+  const labelMap = new Map(variables.map((v) => [v.key, v.label]));
+  const validClass =
+    accent === "stage1"
+      ? "cm-prompt-var-stage1"
+      : accent === "stage2"
+        ? "cm-prompt-var-stage2"
+        : "cm-prompt-var-valid";
+
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+
+      constructor(view: EditorView) {
+        this.decorations = this.buildDecorations(view);
+      }
+
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) {
+          this.decorations = this.buildDecorations(update.view);
+        }
+      }
+
+      buildDecorations(view: EditorView): DecorationSet {
+        const builder = new RangeSetBuilder<Decoration>();
+        const doc = view.state.doc;
+
+        // Merge visible ranges on line boundaries so tokens are never split across chunks
+        const mergedLines: Array<{ from: number; to: number }> = [];
+        for (const range of view.visibleRanges) {
+          const startLineFrom = doc.lineAt(range.from).from;
+          const endLineTo = doc.lineAt(range.to).to;
+          const prev = mergedLines[mergedLines.length - 1];
+          if (prev && startLineFrom <= prev.to) {
+            prev.to = Math.max(prev.to, endLineTo);
+          } else {
+            mergedLines.push({ from: startLineFrom, to: endLineTo });
+          }
+        }
+
+        for (const span of mergedLines) {
+          const slice = doc.sliceString(span.from, span.to);
+          const matches = scanTemplateVariables(slice, allowedKeys);
+          for (const m of matches) {
+            const absFrom = span.from + m.from;
+            const absTo = span.from + m.to;
+            const mark =
+              m.status === "valid"
+                ? Decoration.mark({
+                    class: validClass,
+                    attributes: {
+                      title: `模板变量：${labelMap.get(m.key) ?? m.key}`,
+                    },
+                  })
+                : Decoration.mark({
+                    class: "cm-prompt-var-unknown",
+                    attributes: {
+                      title: `未在当前可用变量中声明：{{${m.key}}}`,
+                    },
+                  });
+            builder.add(absFrom, absTo, mark);
+          }
+        }
+
+        return builder.finish();
+      }
+    },
+    {
+      decorations: (v) => v.decorations,
+    },
+  );
+}
+
+interface EditorSurfaceProps {
+  value: string;
+  onChange?: (val: string) => void;
+  language: CodeEditorLanguage;
+  readOnly: boolean;
+  height?: string;
+  minHeight: string;
+  maxHeight: string;
+  placeholder?: string;
+  ariaLabel?: string;
+  variables?: readonly EditorVariableSpec[];
+  accent: "stage1" | "stage2" | "default";
+  toolbarMode: EditorToolbarMode;
+  enableFullscreen: boolean;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+  viewMode: EditorViewMode;
+  onChangeViewMode: (mode: EditorViewMode) => void;
+  isDark: boolean;
+  fontSize: string;
+  activeViewRef: React.MutableRefObject<EditorView | null>;
+}
+
+function EditorSurface({
+  value,
+  onChange,
+  language,
+  readOnly,
+  height,
+  minHeight,
+  maxHeight,
+  placeholder,
+  ariaLabel,
+  variables,
+  accent,
+  toolbarMode,
+  enableFullscreen,
+  isFullscreen,
+  onToggleFullscreen,
+  viewMode,
+  onChangeViewMode,
+  isDark,
+  fontSize,
+  activeViewRef,
+}: EditorSurfaceProps) {
+  const cmRef = React.useRef<ReactCodeMirrorRef | null>(null);
+  const ownViewRef = React.useRef<EditorView | null>(null);
+  const [searchPanel, setSearchPanel] = React.useState<{
+    dom: HTMLElement;
+    view: EditorView;
+  } | null>(null);
+  const [replaceExpanded, setReplaceExpanded] = React.useState(false);
+  const [searchRevision, setSearchRevision] = React.useState(0);
+  const [searchFocusSignal, setSearchFocusSignal] = React.useState(0);
+  const [formatting, setFormatting] = React.useState(false);
+  const [statusFeedback, setStatusFeedback] = React.useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSearchOpenRef = React.useRef<{ replace: boolean } | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+      if (ownViewRef.current && activeViewRef.current === ownViewRef.current) {
+        activeViewRef.current = null;
+      }
+    };
+  }, [activeViewRef]);
+
+  React.useEffect(() => {
+    cmRef.current?.view?.requestMeasure();
+  }, [fontSize, viewMode, isFullscreen]);
+
+  const showFeedback = React.useCallback(
+    (tone: "success" | "error", text: string) => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+      setStatusFeedback({ tone, text });
+      feedbackTimerRef.current = setTimeout(() => {
+        setStatusFeedback(null);
+      }, 2500);
+    },
+    [],
+  );
+
+  const jsonDiagnostic = React.useMemo(
+    () => (language === "json" ? parseJsonDiagnostic(value) : null),
+    [language, value],
+  );
+
+  const openSearchWithSelection = React.useCallback(
+    (view: EditorView, expandReplace: boolean) => {
+      const sel = view.state.selection.main;
+      if (!sel.empty) {
+        const selected = view.state.sliceDoc(sel.from, sel.to);
+        if (!selected.includes("\n") && selected.length <= 200) {
+          const prevQuery = getSearchQuery(view.state);
+          view.dispatch({
+            effects: setSearchQuery.of(
+              new SearchQuery({
+                search: selected,
+                replace: prevQuery.replace,
+                caseSensitive: prevQuery.caseSensitive,
+                wholeWord: prevQuery.wholeWord,
+                regexp: prevQuery.regexp,
+              }),
+            ),
+          });
+        }
+      }
+      setReplaceExpanded(expandReplace && !readOnly);
+      if (!searchPanelOpen(view.state)) {
+        openSearchPanel(view);
+      }
+      setSearchFocusSignal((n) => n + 1);
+    },
+    [readOnly],
+  );
+
+  const handleOpenSearchFromToolbar = React.useCallback(() => {
+    if (language === "markdown" && viewMode === "preview") {
+      pendingSearchOpenRef.current = { replace: false };
+      onChangeViewMode("source");
+      return;
+    }
+    const view = cmRef.current?.view;
+    if (view) {
+      openSearchWithSelection(view, false);
+    }
+  }, [language, viewMode, onChangeViewMode, openSearchWithSelection]);
+
+  React.useEffect(() => {
+    if (viewMode !== "preview" && pendingSearchOpenRef.current) {
+      const view = cmRef.current?.view;
+      if (view) {
+        const pending = pendingSearchOpenRef.current;
+        pendingSearchOpenRef.current = null;
+        openSearchWithSelection(view, pending.replace);
+      }
+    }
+  }, [viewMode, openSearchWithSelection]);
+
+  const handleJumpToJsonError = React.useCallback(() => {
+    const view = cmRef.current?.view;
+    if (!view || !jsonDiagnostic) return;
+    const anchor = Math.max(0, Math.min(jsonDiagnostic.offset, view.state.doc.length));
+    view.dispatch({
+      selection: { anchor },
+      effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+    });
+    view.focus();
+  }, [jsonDiagnostic]);
+
+  const handleMarkdownCommand = React.useCallback(
+    (cmd: MarkdownToolbarCommand) => {
+      const view = cmRef.current?.view;
+      if (!view || readOnly) return;
+      const sel = view.state.selection.main;
+      const edit = applyMarkdownCommand(view.state.doc.toString(), sel.from, sel.to, cmd);
+      view.dispatch({
+        changes: { from: edit.from, to: edit.to, insert: edit.insert },
+        selection: { anchor: edit.selectionFrom, head: edit.selectionTo },
+      });
+      view.focus();
+    },
+    [readOnly],
+  );
+
+  const handleFormat = React.useCallback(async () => {
+    const view = cmRef.current?.view;
+    if (!view || readOnly) return;
+    const currentText = view.state.doc.toString();
+
+    if (language === "json") {
+      const res = formatJsonText(currentText);
+      if (!res.ok) {
+        showFeedback("error", `第 ${res.diagnostic.line} 行有语法错误`);
+        const anchor = Math.max(0, Math.min(res.diagnostic.offset, view.state.doc.length));
+        view.dispatch({
+          selection: { anchor },
+          effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+        });
+        view.focus();
+        return;
+      }
+      if (res.text !== currentText) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: res.text },
+        });
+        showFeedback("success", "已格式化");
+      }
+      view.focus();
+      return;
+    }
+
+    if (language === "markdown") {
+      if (formatting) return;
+      setFormatting(true);
+      try {
+        const res = await formatMarkdownWithPrettier(currentText);
+        if (!res.ok) {
+          showFeedback("error", res.message);
+          return;
+        }
+        if (res.changed) {
+          const activeView = cmRef.current?.view;
+          if (activeView) {
+            activeView.dispatch({
+              changes: { from: 0, to: activeView.state.doc.length, insert: res.text },
+            });
+          }
+          showFeedback("success", "已规范化");
+        } else {
+          showFeedback("success", "已符合规范");
+        }
+      } finally {
+        setFormatting(false);
+      }
+    }
+  }, [language, readOnly, formatting, showFeedback]);
+
+  const handleFormatRef = React.useRef(handleFormat);
+  handleFormatRef.current = handleFormat;
+
+  const handleMarkdownCmdRef = React.useRef(handleMarkdownCommand);
+  handleMarkdownCmdRef.current = handleMarkdownCommand;
+
+  const openSearchRef = React.useRef(openSearchWithSelection);
+  openSearchRef.current = openSearchWithSelection;
+
+  const editorTheme = React.useMemo(
+    () => buildEditorTheme(isDark, readOnly),
+    [isDark, readOnly],
+  );
+
+  const extensions = React.useMemo(() => {
+    const exts: Extension[] = [
+      EditorView.lineWrapping,
+      isDark ? darkSyntax : lightSyntax,
+      foldGutter({ openText: "▾", closedText: "▸" }),
+      search({
+        top: true,
+        createPanel(view) {
+          const dom = document.createElement("div");
+          return {
+            dom,
+            mount() {
+              setSearchPanel({ dom, view });
+              setSearchFocusSignal((n) => n + 1);
+            },
+            update(update) {
+              if (
+                update.docChanged ||
+                update.selectionSet ||
+                update.transactions.some((tr) =>
+                  tr.effects.some((e) => e.is(setSearchQuery)),
+                )
+              ) {
+                setSearchRevision((n) => n + 1);
+              }
+            },
+            destroy() {
+              queueMicrotask(() => {
+                setSearchPanel((prev) => (prev?.dom === dom ? null : prev));
+              });
+            },
+          };
+        },
+      }),
+      EditorView.domEventHandlers({
+        keydown(event, view) {
+          if (event.key === "Escape") {
+            if (completionStatus(view.state) !== null) {
+              closeCompletion(view);
+              event.preventDefault();
+              event.stopPropagation();
+              return true;
+            }
+            if (searchPanelOpen(view.state)) {
+              closeSearchPanel(view);
+              event.preventDefault();
+              event.stopPropagation();
+              view.focus();
+              return true;
+            }
+          }
+          return false;
+        },
+      }),
+      Prec.high(
+        keymap.of([
+          {
+            key: "Mod-f",
+            run(view) {
+              openSearchRef.current(view, false);
+              return true;
+            },
+          },
+          {
+            key: "Mod-h",
+            run(view) {
+              openSearchRef.current(view, true);
+              return true;
+            },
+          },
+          { key: "F3", run: findNext },
+          { key: "Mod-g", run: findNext },
+          { key: "Shift-F3", run: findPrevious },
+          { key: "Shift-Mod-g", run: findPrevious },
+          { key: "Mod-d", run: selectNextOccurrence },
+          {
+            key: "Shift-Alt-f",
+            run() {
+              if (readOnly) return false;
+              void handleFormatRef.current();
+              return true;
+            },
+          },
+          {
+            key: "Mod-b",
+            run() {
+              if (readOnly || language !== "markdown") return false;
+              handleMarkdownCmdRef.current("bold");
+              return true;
+            },
+          },
+          {
+            key: "Mod-i",
+            run() {
+              if (readOnly || language !== "markdown") return false;
+              handleMarkdownCmdRef.current("italic");
+              return true;
+            },
+          },
+          {
+            key: "Mod-`",
+            run() {
+              if (readOnly || language !== "markdown") return false;
+              handleMarkdownCmdRef.current("code");
+              return true;
+            },
+          },
+        ]),
+      ),
+    ];
+
+    if (language === "json") {
+      exts.push(json());
+      exts.push(lintGutter());
+      exts.push(
+        linter(
+          (view): Diagnostic[] => {
+            const diag = parseJsonDiagnostic(view.state.doc.toString());
+            if (!diag) return [];
+            const docLen = view.state.doc.length;
+            const from = Math.max(0, Math.min(diag.offset, docLen));
+            const to = Math.min(from + 1, docLen);
+            return [{ from, to, severity: "error", message: diag.message }];
+          },
+          { delay: 300 },
+        ),
+      );
+    } else if (language === "markdown") {
+      exts.push(markdown());
+    }
+
+    if (!readOnly) {
+      const completionSources: CompletionSource[] = [];
+      if (variables && variables.length > 0) {
+        completionSources.push(createPromptVariableCompletionSource(variables));
+      }
+      if (language === "markdown") {
+        completionSources.push(createMarkdownSnippetCompletionSource());
+      } else if (language === "json") {
+        completionSources.push(createJsonCompletionSource());
+      }
+      if (completionSources.length > 0) {
+        exts.push(
+          autocompletion({
+            override: completionSources,
+            activateOnTyping: true,
+            closeOnBlur: true,
+          }),
+        );
+      }
+    }
+
+    if (variables && variables.length > 0) {
+      exts.push(createPromptVariableHighlightExtension(variables, accent));
+    }
+
+    if (ariaLabel) {
+      exts.push(EditorView.contentAttributes.of({ "aria-label": ariaLabel }));
+    }
+
+    return exts;
+  }, [isDark, language, ariaLabel, readOnly, variables, accent]);
+
+  const effectiveViewMode: EditorViewMode =
+    language === "markdown" ? viewMode : "source";
+
+  const codeMirrorHeight = isFullscreen ? "100%" : height;
+  const codeMirrorMinHeight = isFullscreen ? "100%" : minHeight;
+  const codeMirrorMaxHeight = isFullscreen ? "none" : maxHeight;
+
+  return (
+    <div
+      onKeyDown={(e) => {
+        if (
+          effectiveViewMode === "preview" &&
+          (e.metaKey || e.ctrlKey) &&
+          e.key.toLowerCase() === "f"
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          pendingSearchOpenRef.current = { replace: false };
+          onChangeViewMode("source");
+        }
+      }}
+      className={cn(
+        "rounded-lg border border-border bg-card transition-colors focus-within:ring-2 focus-within:ring-ring",
+        readOnly && "opacity-95",
+        isFullscreen && "flex min-h-0 flex-1 flex-col",
+      )}
+    >
+      <EditorToolbar
+        language={language}
+        toolbarMode={toolbarMode}
+        readOnly={readOnly}
+        viewMode={effectiveViewMode}
+        onChangeViewMode={onChangeViewMode}
+        onMarkdownCommand={handleMarkdownCommand}
+        onFormat={() => void handleFormat()}
+        formatting={formatting}
+        statusFeedback={statusFeedback}
+        jsonDiagnostic={jsonDiagnostic}
+        onJumpToJsonError={handleJumpToJsonError}
+        onFoldAll={() => {
+          const view = cmRef.current?.view;
+          if (view) foldAll(view);
+        }}
+        onUnfoldAll={() => {
+          const view = cmRef.current?.view;
+          if (view) unfoldAll(view);
+        }}
+        onOpenSearch={handleOpenSearchFromToolbar}
+        enableFullscreen={enableFullscreen}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+      />
+
+      <div
+        className={cn(
+          effectiveViewMode === "split" &&
+            "grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0",
+          isFullscreen && "min-h-0 flex-1",
+          isFullscreen && effectiveViewMode !== "split" && "flex flex-col",
+        )}
+      >
+        {effectiveViewMode !== "preview" && (
+          <div
+            className={cn(
+              "min-w-0",
+              toolbarMode === "none" ? "rounded-lg" : "rounded-b-lg",
+              effectiveViewMode === "split" &&
+                "rounded-b-none md:rounded-bl-lg md:rounded-br-none",
+              isFullscreen && "min-h-0 flex-1 [&_.cm-editor]:h-full",
+            )}
+          >
+            <CodeMirror
+              ref={cmRef}
+              value={value}
+              onChange={(val) => {
+                if (!readOnly) onChange?.(val);
+              }}
+              onCreateEditor={(view) => {
+                ownViewRef.current = view;
+                activeViewRef.current = view;
+              }}
+              theme={editorTheme}
+              editable={!readOnly}
+              readOnly={readOnly}
+              height={codeMirrorHeight}
+              minHeight={codeMirrorMinHeight}
+              maxHeight={codeMirrorMaxHeight}
+              placeholder={placeholder}
+              extensions={extensions}
+              basicSetup={{
+                lineNumbers: true,
+                foldGutter: false,
+                foldKeymap: true,
+                highlightActiveLine: !readOnly,
+                highlightActiveLineGutter: !readOnly,
+                bracketMatching: true,
+                closeBrackets: true,
+                closeBracketsKeymap: true,
+                highlightSelectionMatches: true,
+                syntaxHighlighting: false,
+                autocompletion: false,
+                completionKeymap: true,
+                searchKeymap: false,
+              }}
+            />
+          </div>
+        )}
+
+        {effectiveViewMode !== "source" && (
+          <div
+            className={cn(
+              "min-w-0",
+              effectiveViewMode === "preview"
+                ? toolbarMode === "none"
+                  ? "overflow-hidden rounded-lg"
+                  : "overflow-hidden rounded-b-lg"
+                : "overflow-hidden rounded-b-lg md:rounded-bl-none md:rounded-br-lg",
+              isFullscreen && "flex min-h-0 flex-1 flex-col",
+            )}
+          >
+            <MarkdownPreview
+              value={value}
+              variables={variables}
+              accent={accent}
+              minHeight={isFullscreen ? "100%" : minHeight}
+              maxHeight={isFullscreen ? "none" : maxHeight}
+              className={isFullscreen ? "h-full flex-1" : undefined}
+            />
+          </div>
+        )}
+      </div>
+
+      {searchPanel &&
+        ReactDOM.createPortal(
+          <EditorSearchPanel
+            view={searchPanel.view}
+            readOnly={readOnly}
+            replaceExpanded={replaceExpanded}
+            onToggleReplace={setReplaceExpanded}
+            focusSignal={searchFocusSignal}
+            revision={searchRevision}
+            onRequestClose={() => setSearchPanel(null)}
+          />,
+          searchPanel.dom,
+        )}
+    </div>
   );
 }
 
@@ -184,93 +998,182 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       placeholder,
       className,
       ariaLabel,
+      variables,
+      accent = "default",
+      toolbarMode = "full",
+      title,
+      defaultViewMode = "source",
+      enableFullscreen = true,
     },
     ref,
   ) {
-    const cmRef = React.useRef<ReactCodeMirrorRef | null>(null);
     const { resolvedTheme } = useTheme();
     const { fontSize } = useFontSize();
     const [mounted, setMounted] = React.useState(false);
+    const [fullscreenOpen, setFullscreenOpen] = React.useState(false);
+    const [inlineViewMode, setInlineViewMode] = React.useState<EditorViewMode>(
+      language === "markdown" ? defaultViewMode : "source",
+    );
+    const [fullscreenViewMode, setFullscreenViewMode] = React.useState<EditorViewMode>(
+      language === "markdown" ? "split" : "source",
+    );
+
+    const activeViewRef = React.useRef<EditorView | null>(null);
+    const pendingInsertRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
       setMounted(true);
     }, []);
 
     React.useEffect(() => {
-      cmRef.current?.view?.requestMeasure();
-    }, [fontSize]);
+      if (language !== "markdown") {
+        setInlineViewMode("source");
+        setFullscreenViewMode("source");
+      }
+    }, [language]);
 
     const isDark = mounted && resolvedTheme === "dark";
 
-    const editorTheme = React.useMemo(
-      () => buildEditorTheme(isDark, readOnly),
-      [isDark, readOnly],
-    );
-
-    React.useImperativeHandle(ref, () => ({
-      insertAtCursor(snippet: string) {
-        const view = cmRef.current?.view;
-        if (view && !readOnly) {
-          const sel = view.state.selection.main;
-          view.dispatch({
+    const performInsert = React.useCallback(
+      (snippet: string) => {
+        if (readOnly) return;
+        const activeView = activeViewRef.current;
+        if (activeView) {
+          const sel = activeView.state.selection.main;
+          activeView.dispatch({
             changes: { from: sel.from, to: sel.to, insert: snippet },
             selection: { anchor: sel.from + snippet.length },
           });
-          view.focus();
+          activeView.focus();
           return;
         }
-        if (onChange && !readOnly) {
+
+        const currentMode = fullscreenOpen ? fullscreenViewMode : inlineViewMode;
+        if (language === "markdown" && currentMode === "preview") {
+          pendingInsertRef.current = snippet;
+          if (fullscreenOpen) {
+            setFullscreenViewMode("source");
+          } else {
+            setInlineViewMode("source");
+          }
+          return;
+        }
+
+        if (onChange) {
           onChange(`${value}${value.endsWith("\n") || !value ? "" : "\n"}${snippet}`);
         }
       },
-    }));
+      [readOnly, fullscreenOpen, fullscreenViewMode, inlineViewMode, language, onChange, value],
+    );
 
-    const extensions = React.useMemo(() => {
-      const exts = [
-        EditorView.lineWrapping,
-        isDark ? darkSyntax : lightSyntax,
-      ];
-      if (language === "json") {
-        exts.push(json());
-      } else if (language === "markdown") {
-        exts.push(markdown());
+    // Flush deferred insertion when switching back from preview-only to source
+    React.useEffect(() => {
+      const pending = pendingInsertRef.current;
+      const view = activeViewRef.current;
+      if (pending && view) {
+        pendingInsertRef.current = null;
+        const sel = view.state.selection.main;
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: pending },
+          selection: { anchor: sel.from + pending.length },
+        });
+        view.focus();
       }
-      if (ariaLabel) {
-        exts.push(EditorView.contentAttributes.of({ "aria-label": ariaLabel }));
-      }
-      return exts;
-    }, [isDark, language, ariaLabel]);
+    }, [inlineViewMode, fullscreenViewMode, fullscreenOpen]);
+
+    React.useImperativeHandle(
+      ref,
+      () => ({
+        insertAtCursor(snippet: string) {
+          performInsert(snippet);
+        },
+      }),
+      [performInsert],
+    );
+
+    const dialogTitle = title ?? ariaLabel ?? "编辑器";
 
     return (
-      <div
-        className={cn(
-          "overflow-hidden rounded-lg border border-border transition-colors focus-within:ring-2 focus-within:ring-ring",
-          readOnly && "opacity-90",
-          className,
+      <div className={className}>
+        {fullscreenOpen ? (
+          <div
+            style={{ minHeight }}
+            className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-xs text-muted-foreground"
+          >
+            <span>正在全屏编辑「{dialogTitle}」…</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setFullscreenOpen(false)}
+              className="h-7 px-2.5 text-xs"
+            >
+              返回原位视图
+            </Button>
+          </div>
+        ) : (
+          <EditorSurface
+            value={value}
+            onChange={onChange}
+            language={language}
+            readOnly={readOnly}
+            height={height}
+            minHeight={minHeight}
+            maxHeight={maxHeight}
+            placeholder={placeholder}
+            ariaLabel={ariaLabel}
+            variables={variables}
+            accent={accent}
+            toolbarMode={toolbarMode}
+            enableFullscreen={enableFullscreen}
+            isFullscreen={false}
+            onToggleFullscreen={() => {
+              if (language === "markdown") {
+                setFullscreenViewMode(inlineViewMode === "preview" ? "preview" : "split");
+              }
+              setFullscreenOpen(true);
+            }}
+            viewMode={inlineViewMode}
+            onChangeViewMode={setInlineViewMode}
+            isDark={isDark}
+            fontSize={fontSize}
+            activeViewRef={activeViewRef}
+          />
         )}
-      >
-        <CodeMirror
-          ref={cmRef}
-          value={value}
-          onChange={(val) => onChange?.(val)}
-          theme={editorTheme}
-          editable={!readOnly}
-          readOnly={readOnly}
-          height={height}
-          minHeight={minHeight}
-          maxHeight={maxHeight}
-          placeholder={placeholder}
-          extensions={extensions}
-          basicSetup={{
-            lineNumbers: true,
-            foldGutter: false,
-            highlightActiveLine: !readOnly,
-            highlightActiveLineGutter: !readOnly,
-            bracketMatching: true,
-            syntaxHighlighting: false,
-            autocompletion: false,
-          }}
-        />
+
+        {enableFullscreen && (
+          <EditorFullscreenDialog
+            open={fullscreenOpen}
+            onOpenChange={setFullscreenOpen}
+            title={dialogTitle}
+            readOnly={readOnly}
+            variables={variables}
+            accent={accent}
+            onInsertVariable={(key) => performInsert(`{{${key}}}`)}
+          >
+            <EditorSurface
+              value={value}
+              onChange={onChange}
+              language={language}
+              readOnly={readOnly}
+              minHeight="100%"
+              maxHeight="none"
+              placeholder={placeholder}
+              ariaLabel={ariaLabel}
+              variables={variables}
+              accent={accent}
+              toolbarMode={toolbarMode === "none" ? "compact" : toolbarMode}
+              enableFullscreen={true}
+              isFullscreen={true}
+              onToggleFullscreen={() => setFullscreenOpen(false)}
+              viewMode={fullscreenViewMode}
+              onChangeViewMode={setFullscreenViewMode}
+              isDark={isDark}
+              fontSize={fontSize}
+              activeViewRef={activeViewRef}
+            />
+          </EditorFullscreenDialog>
+        )}
       </div>
     );
   },
