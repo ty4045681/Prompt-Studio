@@ -8,7 +8,9 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   try {
     requireRequestContext(request, { touchActivity: false });
-    const mergeRequests = getAppContainer().vcs.listMergeRequests();
+    const container = getAppContainer();
+    await container.ensureReady();
+    const mergeRequests = container.vcs.listMergeRequests();
     return NextResponse.json({ ok: true, mergeRequests });
   } catch (err) {
     return handleRouteError(err);
@@ -28,7 +30,8 @@ export async function POST(request: Request) {
     };
     const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
-    const mergeRequest = container.vcs.createMergeRequest({
+    await container.ensureReady();
+    const mergeRequest = await container.vcs.createMergeRequest({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       username: ctx.username,

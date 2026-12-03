@@ -16,7 +16,9 @@ export async function GET(request: Request) {
     const fromCommitId = url.searchParams.get("fromCommitId") ?? undefined;
     const toCommitId = url.searchParams.get("toCommitId") ?? undefined;
 
-    const diff = getAppContainer().vcs.diffCommitsOrWorking({
+    const container = getAppContainer();
+    await container.ensureReady();
+    const diff = await container.vcs.diffCommitsOrWorking({
       userId: ctx.userId,
       mode,
       branchName,

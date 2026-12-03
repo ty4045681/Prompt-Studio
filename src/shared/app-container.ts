@@ -47,6 +47,7 @@ export interface AppContainer {
   workspace: WorkspaceService;
   experiments: SqliteExperimentRepository;
   provisionUserInTx: (ctx: LoginProvisionContext) => void;
+  ensureReady: () => Promise<void>;
   close: () => void;
 }
 
@@ -59,6 +60,7 @@ export interface CreateAppContainerOptions {
   idleTimeoutSeconds?: number;
   syncMainSkillsToDisk?: boolean;
   enableIdleSweepTimer?: boolean;
+  autoNormalizeMain?: boolean;
 }
 
 function createSafeSecretCipher(options?: CreateAppContainerOptions): SecretCipher {
@@ -167,6 +169,23 @@ export function createAppContainer(options?: CreateAppContainerOptions): AppCont
     }
   }
 
+  let readyPromise: Promise<void> | null = null;
+  const ensureReady = async (): Promise<void> => {
+    if (!options?.autoNormalizeMain) {
+      return;
+    }
+    if (!readyPromise) {
+      readyPromise = vcs
+        .ensureMainNormalized()
+        .then(() => undefined)
+        .catch((err) => {
+          readyPromise = null;
+          throw err;
+        });
+    }
+    return readyPromise;
+  };
+
   return {
     db,
     uow,
@@ -180,6 +199,7 @@ export function createAppContainer(options?: CreateAppContainerOptions): AppCont
     workspace,
     experiments,
     provisionUserInTx,
+    ensureReady,
     close: () => {
       if (sweepTimer) {
         clearInterval(sweepTimer);
@@ -205,7 +225,12 @@ export function getAppContainer(): AppContainer {
     return globalForContainer.__carRecTestAppContainer;
   }
   if (!globalForContainer.__carRecAppContainer) {
-    globalForContainer.__carRecAppContainer = createAppContainer();
+    globalForContainer.__carRecAppContainer = createAppContainer({
+      autoNormalizeMain: true,
+    });
+    void globalForContainer.__carRecAppContainer.ensureReady().catch((err) => {
+      console.error("[AppContainer] Failed initial main normalization:", err);
+    });
   }
   return globalForContainer.__carRecAppContainer;
 }

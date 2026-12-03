@@ -9,6 +9,7 @@ export async function GET(request: Request) {
   try {
     const ctx = requireRequestContext(request, { touchActivity: false });
     const container = getAppContainer();
+    await container.ensureReady();
     const user = container.identity.getUserById(ctx.userId)!;
     const pendingMainUpdates = container.notifications.getPendingPopupUpdates(ctx.userId);
     const notificationSummary = container.notifications.listNotifications(ctx.userId, 20);

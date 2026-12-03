@@ -185,7 +185,7 @@ describe("version-control", () => {
     }
   });
 
-  it("handles BRANCH_HEAD_CONFLICT via sync-head, enforces dirty draft guard, merges into main with 2-parent commit & notification", () => {
+  it("handles BRANCH_HEAD_CONFLICT via sync-head, enforces dirty draft guard, merges into main with 2-parent commit & notification", async () => {
     const db = openSqliteDatabase(dbPath);
     try {
       runMigrations(db);
@@ -215,7 +215,7 @@ describe("version-control", () => {
       });
 
       // Alice commits first
-      const cAlice = vcs.commitBranchDraft({
+      const cAlice = await vcs.commitBranchDraft({
         userId: "u-alice",
         username: "Alice",
         branchName: "feat/shared",
@@ -225,7 +225,7 @@ describe("version-control", () => {
 
       // Bob tries committing with stale head -> BRANCH_HEAD_CONFLICT
       try {
-        vcs.commitBranchDraft({
+        await vcs.commitBranchDraft({
           userId: "u-bob",
           username: "Bob",
           branchName: "feat/shared",
@@ -238,14 +238,14 @@ describe("version-control", () => {
       }
 
       // Bob runs syncBranchHead to merge Alice's commit into Bob's draft
-      const syncedDraft = vcs.syncBranchHead({
+      const syncedDraft = await vcs.syncBranchHead({
         userId: "u-bob",
         branchName: "feat/shared",
       });
       expect(syncedDraft.hasConflicts).toBe(false);
       expect(syncedDraft.baseCommitId).toBe(cAlice.id);
 
-      const cBob = vcs.commitBranchDraft({
+      const cBob = await vcs.commitBranchDraft({
         userId: "u-bob",
         username: "Bob",
         branchName: "feat/shared",
@@ -254,7 +254,7 @@ describe("version-control", () => {
       });
 
       // Merge request & merge into main
-      const mr = vcs.createMergeRequest({
+      const mr = await vcs.createMergeRequest({
         userId: "u-bob",
         username: "Bob",
         sourceBranch: "feat/shared",
@@ -263,7 +263,7 @@ describe("version-control", () => {
 
       // Bob (branch_editor) cannot merge into main
       try {
-        vcs.mergeIntoMain({
+        await vcs.mergeIntoMain({
           actorUserId: "u-bob",
           actorUsername: "Bob",
           mergeRequestId: mr.id,
@@ -275,7 +275,7 @@ describe("version-control", () => {
       }
 
       // Alice (main_maintainer) merges into main -> 2-parent commit + notification + MainBranchUpdatedEvent
-      const mergeRes = vcs.mergeIntoMain({
+      const mergeRes = await vcs.mergeIntoMain({
         actorUserId: "u-alice",
         actorUsername: "Alice",
         mergeRequestId: mr.id,
@@ -305,21 +305,21 @@ describe("version-control", () => {
           stage1SystemPrompt: "Draft line A",
         },
       });
-      const c1 = vcs.commitBranchDraft({
+      const c1 = await vcs.commitBranchDraft({
         userId: "u-bob",
         username: "Bob",
         branchName: "work/close-test",
         message: "Update S1 system prompt",
       });
 
-      const branchVsMainDiff = vcs.diffCommitsOrWorking({
+      const branchVsMainDiff = await vcs.diffCommitsOrWorking({
         userId: "u-bob",
         mode: "branch-vs-main",
         branchName: "work/close-test",
       });
       expect(branchVsMainDiff.hasChanges).toBe(true);
 
-      const openedMr = vcs.createMergeRequest({
+      const openedMr = await vcs.createMergeRequest({
         userId: "u-bob",
         username: "Bob",
         sourceBranch: "work/close-test",
@@ -331,7 +331,7 @@ describe("version-control", () => {
       });
       expect(closedMr.status).toBe("closed");
 
-      const revertedCommit = vcs.revertCommitOnBranch({
+      const revertedCommit = await vcs.revertCommitOnBranch({
         userId: "u-bob",
         username: "Bob",
         branchName: "work/close-test",
@@ -345,7 +345,7 @@ describe("version-control", () => {
     }
   });
 
-  it("preserves prior teammate notifications on self-merge (C1), preserves baseCommitId (C2), guards active branch deletion (I4), guards revert & empty merges (I9), avoids false reversions in branch-vs-main diff (I10), and writes MergeRequestUpdatedEvent to domain_events (I12)", () => {
+  it("preserves prior teammate notifications on self-merge (C1), preserves baseCommitId (C2), guards active branch deletion (I4), guards revert & empty merges (I9), avoids false reversions in branch-vs-main diff (I10), and writes MergeRequestUpdatedEvent to domain_events (I12)", async () => {
     const db = openSqliteDatabase(dbPath);
     try {
       runMigrations(db);
@@ -366,13 +366,13 @@ describe("version-control", () => {
         branchName: "work/bob-c1",
         snapshot: { ...bobView.snapshot, stage1UserPrompt: "Bob change for C1" },
       });
-      vcs.commitBranchDraft({
+      await vcs.commitBranchDraft({
         userId: "u-bob",
         username: "Bob",
         branchName: "work/bob-c1",
         message: "Bob commit C1",
       });
-      vcs.mergeIntoMain({
+      await vcs.mergeIntoMain({
         actorUserId: "u-bob",
         actorUsername: "Bob",
         sourceBranch: "work/bob-c1",
@@ -386,13 +386,13 @@ describe("version-control", () => {
         branchName: "work/alice-c1",
         snapshot: { ...aliceView.snapshot, stage2UserPrompt: "Alice change for C1" },
       });
-      vcs.commitBranchDraft({
+      await vcs.commitBranchDraft({
         userId: "u-alice",
         username: "Alice",
         branchName: "work/alice-c1",
         message: "Alice commit C1",
       });
-      vcs.mergeIntoMain({
+      await vcs.mergeIntoMain({
         actorUserId: "u-alice",
         actorUsername: "Alice",
         sourceBranch: "work/alice-c1",
@@ -417,7 +417,7 @@ describe("version-control", () => {
         baseCommitId: baseHeadId,
         snapshot: { ...sharedStart.snapshot, stage1SystemPrompt: "Bob committed S1" },
       });
-      vcs.commitBranchDraft({
+      await vcs.commitBranchDraft({
         userId: "u-bob",
         username: "Bob",
         branchName: "feat/c2-shared",
@@ -431,11 +431,11 @@ describe("version-control", () => {
         baseCommitId: baseHeadId,
         snapshot: { ...sharedStart.snapshot, stage2SystemPrompt: "Alice draft S2" },
       });
-      const synced = vcs.syncBranchHead({ userId: "u-alice", branchName: "feat/c2-shared" });
+      const synced = await vcs.syncBranchHead({ userId: "u-alice", branchName: "feat/c2-shared" });
       expect(synced.hasConflicts).toBe(false);
       const afterSync = vcs.getEffectiveBranchView("u-alice", "feat/c2-shared");
-      expect(afterSync.snapshot.stage1SystemPrompt).toBe("Bob committed S1");
-      expect(afterSync.snapshot.stage2SystemPrompt).toBe("Alice draft S2");
+      expect(afterSync.snapshot.stage1SystemPrompt).toBe("Bob committed S1\n");
+      expect(afterSync.snapshot.stage2SystemPrompt).toBe("Alice draft S2\n");
 
       // I10: Branch created before another merge to main, modified on unrelated field, should NOT report reversion of main's new field
       vcs.createBranch({ userId: "u-bob", name: "feat/i10-behind", fromRef: "main" });
@@ -448,16 +448,16 @@ describe("version-control", () => {
         branchName: "feat/i10-main-adv",
         snapshot: { ...advView.snapshot, stage1CandidateDomains: "Main New Domains" },
       });
-      vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "feat/i10-main-adv", message: "adv" });
-      vcs.mergeIntoMain({ actorUserId: "u-alice", actorUsername: "Alice", sourceBranch: "feat/i10-main-adv" });
+      await vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "feat/i10-main-adv", message: "adv" });
+      await vcs.mergeIntoMain({ actorUserId: "u-alice", actorUsername: "Alice", sourceBranch: "feat/i10-main-adv" });
 
       vcs.saveBranchDraft({
         userId: "u-bob",
         branchName: "feat/i10-behind",
         snapshot: { ...behindStart.snapshot, stage2OutputSchema: "Bob New Schema" },
       });
-      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "feat/i10-behind", message: "bob change" });
-      const mrDiff = vcs.diffCommitsOrWorking({
+      await vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "feat/i10-behind", message: "bob change" });
+      const mrDiff = await vcs.diffCommitsOrWorking({
         userId: "u-bob",
         mode: "branch-vs-main",
         branchName: "feat/i10-behind",
@@ -466,7 +466,7 @@ describe("version-control", () => {
       expect(mrDiff.fields.find((f) => f.key === "stage2OutputSchema")?.status).toBe("modified");
 
       // I12: MergeRequestUpdatedEvent written to domain_events
-      const i10Mr = vcs.createMergeRequest({
+      const i10Mr = await vcs.createMergeRequest({
         userId: "u-bob",
         username: "Bob",
         sourceBranch: "feat/i10-behind",
@@ -481,7 +481,7 @@ describe("version-control", () => {
       // I9: No-op branch (no diff vs main) rejected by createMergeRequest / mergeIntoMain with NOTHING_TO_COMMIT
       vcs.createBranch({ userId: "u-alice", name: "feat/empty-noop", fromRef: "main" });
       try {
-        vcs.createMergeRequest({
+        await vcs.createMergeRequest({
           userId: "u-alice",
           username: "Alice",
           sourceBranch: "feat/empty-noop",
@@ -500,7 +500,7 @@ describe("version-control", () => {
       });
       const bobCommitId = vcs.listCommits("feat/i10-behind")[0].id;
       try {
-        vcs.revertCommitOnBranch({
+        await vcs.revertCommitOnBranch({
           userId: "u-bob",
           username: "Bob",
           branchName: "feat/i10-behind",
@@ -527,7 +527,7 @@ describe("version-control", () => {
     }
   });
 
-  it("handles multi-merge DAG LCA (C1), dual commit head checks (C2), sync-main dirty/conflict states (C4), and clean/partial-discard baseCommitId (C5)", () => {
+  it("handles multi-merge DAG LCA (C1), dual commit head checks (C2), sync-main dirty/conflict states (C4), and clean/partial-discard baseCommitId (C5)", async () => {
     const db = openSqliteDatabase(dbPath);
     try {
       runMigrations(db);
@@ -550,11 +550,11 @@ describe("version-control", () => {
         branchName: "work/bob-m1",
         snapshot: { ...c0View.snapshot, stage1SystemPrompt: "V1 prompt" },
       });
-      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "work/bob-m1", message: "V1" });
-      vcs.mergeIntoMain({ actorUserId: "u-bob", actorUsername: "Bob", sourceBranch: "work/bob-m1" });
+      await vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "work/bob-m1", message: "V1" });
+      await vcs.mergeIntoMain({ actorUserId: "u-bob", actorUsername: "Bob", sourceBranch: "work/bob-m1" });
 
       // Alice syncs main (creating S1 with parents [C0, M1]) and commits A1 on unrelated stage1UserPrompt
-      const sync1 = vcs.syncMainIntoBranch({
+      const sync1 = await vcs.syncMainIntoBranch({
         userId: "u-alice",
         username: "Alice",
         branchName: "work/alice-lca",
@@ -566,7 +566,7 @@ describe("version-control", () => {
         branchName: "work/alice-lca",
         snapshot: { ...s1View.snapshot, stage1UserPrompt: "Alice unrelated change" },
       });
-      vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "work/alice-lca", message: "A1" });
+      await vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "work/alice-lca", message: "A1" });
 
       // Bob merges M2 reverting stage1SystemPrompt back from V1 -> V0 on main
       vcs.createBranch({ userId: "u-bob", name: "work/bob-m2", fromRef: "main" });
@@ -576,11 +576,11 @@ describe("version-control", () => {
         branchName: "work/bob-m2",
         snapshot: { ...m1View.snapshot, stage1SystemPrompt: v0Prompt },
       });
-      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "work/bob-m2", message: "Revert S1 to V0" });
-      vcs.mergeIntoMain({ actorUserId: "u-bob", actorUsername: "Bob", sourceBranch: "work/bob-m2" });
+      await vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "work/bob-m2", message: "Revert S1 to V0" });
+      await vcs.mergeIntoMain({ actorUserId: "u-bob", actorUsername: "Bob", sourceBranch: "work/bob-m2" });
 
       // Alice merges work/alice-lca -> LCA must be M1 (not C0), preserving V0 on main!
-      const mergedAlice = vcs.mergeIntoMain({
+      const mergedAlice = await vcs.mergeIntoMain({
         actorUserId: "u-alice",
         actorUsername: "Alice",
         sourceBranch: "work/alice-lca",
@@ -588,7 +588,7 @@ describe("version-control", () => {
       expect(mergedAlice.commit.id).toBeTruthy();
       const finalMain = vcs.getEffectiveBranchView("u-alice", "main");
       expect(finalMain.snapshot.stage1SystemPrompt).toBe(v0Prompt);
-      expect(finalMain.snapshot.stage1UserPrompt).toBe("Alice unrelated change");
+      expect(finalMain.snapshot.stage1UserPrompt).toBe("Alice unrelated change\n");
 
       // C2 & C5: Clean runtime-only draft & single-field discard baseCommitId + commitBranchDraft
       vcs.createBranch({ userId: "u-bob", name: "feat/c2-c5", fromRef: "main" });
@@ -609,7 +609,7 @@ describe("version-control", () => {
         baseCommitId: cStart,
         snapshot: { ...startView.snapshot, stage1FenceData: '{"fence":"alice"}' },
       });
-      const cAlice = vcs.commitBranchDraft({
+      const cAlice = await vcs.commitBranchDraft({
         userId: "u-alice",
         username: "Alice",
         branchName: "feat/c2-c5",
@@ -639,7 +639,7 @@ describe("version-control", () => {
         baseCommitId: cAlice.id,
         snapshot: { ...aliceView2.snapshot, stage1DataSnapshot: '{"snap":"alice2"}' },
       });
-      const cAlice2 = vcs.commitBranchDraft({
+      const cAlice2 = await vcs.commitBranchDraft({
         userId: "u-alice",
         username: "Alice",
         branchName: "feat/c2-c5",
@@ -655,7 +655,7 @@ describe("version-control", () => {
       expect(afterPartialDiscard.baseCommitId).toBe(cAlice.id);
 
       // C2: Even if UI passes expectedHeadCommitId: cAlice2.id, commitBranchDraft MUST reject because draft.baseCommitId === cAlice.id !== cAlice2.id!
-      expect(() =>
+      await expect(
         vcs.commitBranchDraft({
           userId: "u-bob",
           username: "Bob",
@@ -663,7 +663,7 @@ describe("version-control", () => {
           message: "Should fail BRANCH_HEAD_CONFLICT",
           expectedHeadCommitId: cAlice2.id,
         }),
-      ).toThrowError(AppError);
+      ).rejects.toThrowError(AppError);
 
       // C4: syncMainIntoBranch discardDraft+conflict & autoCommitMessage+behindCount===0
       vcs.createBranch({ userId: "u-alice", name: "feat/c4-main-adv", fromRef: "main" });
@@ -673,7 +673,7 @@ describe("version-control", () => {
         branchName: "feat/c4-main-adv",
         snapshot: { ...advM.snapshot, stage2SystemPrompt: "Main conflict S2" },
       });
-      vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "feat/c4-main-adv", message: "main s2" });
+      await vcs.commitBranchDraft({ userId: "u-alice", username: "Alice", branchName: "feat/c4-main-adv", message: "main s2" });
 
       vcs.createBranch({ userId: "u-bob", name: "feat/c4-branch", fromRef: "main" });
       const b4 = vcs.getEffectiveBranchView("u-bob", "feat/c4-branch");
@@ -682,9 +682,9 @@ describe("version-control", () => {
         branchName: "feat/c4-branch",
         snapshot: { ...b4.snapshot, stage2SystemPrompt: "Branch head S2" },
       });
-      vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "feat/c4-branch", message: "branch s2" });
+      await vcs.commitBranchDraft({ userId: "u-bob", username: "Bob", branchName: "feat/c4-branch", message: "branch s2" });
 
-      vcs.mergeIntoMain({ actorUserId: "u-alice", actorUsername: "Alice", sourceBranch: "feat/c4-main-adv" });
+      await vcs.mergeIntoMain({ actorUserId: "u-alice", actorUsername: "Alice", sourceBranch: "feat/c4-main-adv" });
 
       // Bob makes dirty draft then runs syncMainIntoBranch({ discardDraft: true }) -> conflict, then { resolutions } MUST succeed!
       const b4After = vcs.getEffectiveBranchView("u-bob", "feat/c4-branch");
@@ -693,14 +693,14 @@ describe("version-control", () => {
         branchName: "feat/c4-branch",
         snapshot: { ...b4After.snapshot, stage1CandidateDomains: "Bob dirty throwaway" },
       });
-      const c4DiscardRes = vcs.syncMainIntoBranch({
+      const c4DiscardRes = await vcs.syncMainIntoBranch({
         userId: "u-bob",
         username: "Bob",
         branchName: "feat/c4-branch",
         discardDraft: true,
       });
       expect(c4DiscardRes.status).toBe("conflict");
-      const c4Resolved = vcs.syncMainIntoBranch({
+      const c4Resolved = await vcs.syncMainIntoBranch({
         userId: "u-bob",
         username: "Bob",
         branchName: "feat/c4-branch",
@@ -717,7 +717,7 @@ describe("version-control", () => {
         branchName: "feat/c4-branch",
         snapshot: { ...b4Synced.snapshot, stage1CandidateDomains: "Auto committed on up-to-date branch" },
       });
-      const upToDateRes = vcs.syncMainIntoBranch({
+      const upToDateRes = await vcs.syncMainIntoBranch({
         userId: "u-bob",
         username: "Bob",
         branchName: "feat/c4-branch",

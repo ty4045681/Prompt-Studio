@@ -24,10 +24,11 @@ export async function POST(
     };
     const ctx = requireRequestContext(request, { touchActivity: true });
     const container = getAppContainer();
+    await container.ensureReady();
     const targetBranch =
       body.branchName?.trim() ||
       container.workspace.getActiveBranch(ctx.userId);
-    const commit = container.vcs.revertCommitOnBranch({
+    const commit = await container.vcs.revertCommitOnBranch({
       userId: ctx.userId,
       sessionId: ctx.sessionId,
       username: ctx.username,
