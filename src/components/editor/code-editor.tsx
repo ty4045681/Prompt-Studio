@@ -64,6 +64,13 @@ import {
   type MarkdownToolbarCommand,
 } from "@/lib/editor/markdown-formatter";
 import {
+  mapPreviewScrollTopToSourceLine,
+  mapProportionalScrollTop,
+  mapSourceLineToPreviewScrollTop,
+  normalizeScrollAnchors,
+  type ScrollAnchor,
+} from "@/lib/editor/scroll-sync";
+import {
   scanTemplateVariables,
   type EditorVariableSpec,
 } from "@/lib/editor/variable-highlight";
@@ -94,6 +101,7 @@ export interface CodeEditorProps {
   title?: string;
   defaultViewMode?: EditorViewMode;
   enableFullscreen?: boolean;
+  fillHeight?: boolean;
 }
 
 const lightSyntax = syntaxHighlighting(
@@ -428,6 +436,113 @@ export function createPromptVariableHighlightExtension(
   );
 }
 
+const SCROLL_SYNC_LOCK_MS = 100;
+const SCROLL_SYNC_BOTTOM_EPSILON_PX = 2;
+
+function collectPreviewAnchors(previewEl: HTMLElement): ScrollAnchor[] {
+  const containerRect = previewEl.getBoundingClientRect();
+  const nodes = previewEl.querySelectorAll<HTMLElement>("[data-source-line]");
+  const raw: ScrollAnchor[] = [];
+  for (const el of nodes) {
+    const lineAttr = el.getAttribute("data-source-line");
+    if (!lineAttr) continue;
+    const sourceLine = Number(lineAttr);
+    if (!Number.isFinite(sourceLine) || sourceLine < 1) continue;
+    const elRect = el.getBoundingClientRect();
+    const previewTop = Math.max(0, elRect.top - containerRect.top + previewEl.scrollTop);
+    raw.push({ sourceLine, previewTop });
+  }
+  return normalizeScrollAnchors(raw);
+}
+
+function computePreviewTargetScrollTop(
+  view: EditorView,
+  previewEl: HTMLElement,
+): number | null {
+  if (previewEl.clientHeight <= 0) return null;
+  const previewMaxScroll = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+  if (previewMaxScroll <= 0) return null;
+
+  const scrollDOM = view.scrollDOM;
+  const editorMaxScroll = Math.max(0, scrollDOM.scrollHeight - scrollDOM.clientHeight);
+  if (scrollDOM.scrollTop <= 0) {
+    return 0;
+  }
+  if (
+    editorMaxScroll > 0 &&
+    scrollDOM.scrollTop + scrollDOM.clientHeight >=
+      scrollDOM.scrollHeight - SCROLL_SYNC_BOTTOM_EPSILON_PX
+  ) {
+    return previewMaxScroll;
+  }
+
+  const totalLines = Math.max(1, view.state.doc.lines);
+  if (totalLines <= 1) {
+    return mapProportionalScrollTop(
+      scrollDOM.scrollTop,
+      editorMaxScroll,
+      previewMaxScroll,
+    );
+  }
+  const docY = Math.max(0, scrollDOM.scrollTop - view.documentPadding.top);
+  const block = view.lineBlockAtHeight(docY);
+  const clampedPos = Math.min(Math.max(0, block.from), view.state.doc.length);
+  const line = view.state.doc.lineAt(clampedPos);
+  const fraction =
+    block.height > 0 ? Math.min(1, Math.max(0, (docY - block.top) / block.height)) : 0;
+  const sourceLine = Math.min(totalLines, Math.max(1, line.number + fraction));
+  const anchors = collectPreviewAnchors(previewEl);
+  return mapSourceLineToPreviewScrollTop(sourceLine, totalLines, anchors, previewMaxScroll);
+}
+
+function computeEditorTargetScrollTop(
+  view: EditorView,
+  previewEl: HTMLElement,
+): number | null {
+  const scrollDOM = view.scrollDOM;
+  if (scrollDOM.clientHeight <= 0) return null;
+  const editorMaxScroll = Math.max(0, scrollDOM.scrollHeight - scrollDOM.clientHeight);
+  if (editorMaxScroll <= 0) return null;
+
+  const previewMaxScroll = Math.max(0, previewEl.scrollHeight - previewEl.clientHeight);
+  if (previewEl.scrollTop <= 0) {
+    return 0;
+  }
+  if (
+    previewMaxScroll > 0 &&
+    previewEl.scrollTop + previewEl.clientHeight >=
+      previewEl.scrollHeight - SCROLL_SYNC_BOTTOM_EPSILON_PX
+  ) {
+    return editorMaxScroll;
+  }
+
+  const totalLines = Math.max(1, view.state.doc.lines);
+  if (totalLines <= 1) {
+    return mapProportionalScrollTop(
+      previewEl.scrollTop,
+      previewMaxScroll,
+      editorMaxScroll,
+    );
+  }
+  const anchors = collectPreviewAnchors(previewEl);
+  const sourceLine = mapPreviewScrollTopToSourceLine(
+    previewEl.scrollTop,
+    previewMaxScroll,
+    totalLines,
+    anchors,
+  );
+  if (sourceLine <= 1) {
+    return 0;
+  }
+
+  const floorLine = Math.min(totalLines, Math.max(1, Math.floor(sourceLine)));
+  const fraction = Math.min(1, Math.max(0, sourceLine - floorLine));
+  const line = view.state.doc.line(floorLine);
+  const block = view.lineBlockAt(line.from);
+  const rawTop = block.top + fraction * block.height + view.documentPadding.top;
+  return Math.min(editorMaxScroll, Math.max(0, rawTop));
+}
+
 interface EditorSurfaceProps {
   value: string;
   onChange?: (val: string) => void;
@@ -443,6 +558,7 @@ interface EditorSurfaceProps {
   toolbarMode: EditorToolbarMode;
   enableFullscreen: boolean;
   isFullscreen: boolean;
+  fillHeight: boolean;
   onToggleFullscreen: () => void;
   viewMode: EditorViewMode;
   onChangeViewMode: (mode: EditorViewMode) => void;
@@ -467,6 +583,7 @@ function EditorSurface({
   toolbarMode,
   enableFullscreen,
   isFullscreen,
+  fillHeight,
   onToggleFullscreen,
   viewMode,
   onChangeViewMode,
@@ -478,6 +595,13 @@ function EditorSurface({
   const surfaceRef = React.useRef<HTMLDivElement | null>(null);
   const cmRef = React.useRef<ReactCodeMirrorRef | null>(null);
   const ownViewRef = React.useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = React.useState<EditorView | null>(null);
+  const previewScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const activeScrollSourceRef = React.useRef<"editor" | "preview" | null>(null);
+  const scrollLockTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRafRef = React.useRef<number | null>(null);
+  const wasSplitActiveRef = React.useRef(false);
+  const entrySyncSourceRef = React.useRef<"editor" | "preview">("editor");
   const mountedRef = React.useRef(true);
   const readOnlyRef = React.useRef(readOnly);
   readOnlyRef.current = readOnly;
@@ -502,10 +626,36 @@ function EditorSurface({
   const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSearchOpenRef = React.useRef<{ replace: boolean } | null>(null);
 
+  const clearScrollSyncHandles = React.useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    if (scrollLockTimerRef.current !== null) {
+      clearTimeout(scrollLockTimerRef.current);
+      scrollLockTimerRef.current = null;
+    }
+    activeScrollSourceRef.current = null;
+  }, []);
+
+  const acquireScrollLock = React.useCallback((source: "editor" | "preview") => {
+    activeScrollSourceRef.current = source;
+    if (scrollLockTimerRef.current !== null) {
+      clearTimeout(scrollLockTimerRef.current);
+    }
+    scrollLockTimerRef.current = setTimeout(() => {
+      if (activeScrollSourceRef.current === source) {
+        activeScrollSourceRef.current = null;
+      }
+      scrollLockTimerRef.current = null;
+    }, SCROLL_SYNC_LOCK_MS);
+  }, []);
+
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearScrollSyncHandles();
       if (feedbackTimerRef.current) {
         clearTimeout(feedbackTimerRef.current);
       }
@@ -514,7 +664,7 @@ function EditorSurface({
       }
       ownViewRef.current = null;
     };
-  }, [activeViewRef]);
+  }, [activeViewRef, clearScrollSyncHandles]);
 
   React.useEffect(() => {
     cmRef.current?.view?.requestMeasure();
@@ -895,9 +1045,118 @@ function EditorSurface({
         activeViewRef.current = null;
       }
       ownViewRef.current = null;
+      setEditorView(null);
       setSearchPanel(null);
     }
   }, [effectiveViewMode, activeViewRef]);
+
+  const applySyncToPassivePane = React.useCallback(
+    (source: "editor" | "preview", view: EditorView, previewEl: HTMLElement) => {
+      const targetTop =
+        source === "editor"
+          ? computePreviewTargetScrollTop(view, previewEl)
+          : computeEditorTargetScrollTop(view, previewEl);
+      if (targetTop === null) return;
+      const passiveEl = source === "editor" ? previewEl : view.scrollDOM;
+      if (Math.abs(passiveEl.scrollTop - targetTop) >= 0.5) {
+        acquireScrollLock(source);
+        passiveEl.scrollTop = targetTop;
+      }
+    },
+    [acquireScrollLock],
+  );
+
+  const scheduleScrollSync = React.useCallback(
+    (source: "editor" | "preview") => {
+      if (effectiveViewMode !== "split" || !mountedRef.current) {
+        return;
+      }
+      const opposite = source === "editor" ? "preview" : "editor";
+      if (activeScrollSourceRef.current === opposite) {
+        return;
+      }
+      const view = ownViewRef.current ?? cmRef.current?.view;
+      const previewEl = previewScrollRef.current;
+      if (!view || !previewEl || !view.dom.isConnected) {
+        return;
+      }
+      acquireScrollLock(source);
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (
+          !mountedRef.current ||
+          activeScrollSourceRef.current !== source ||
+          !view.dom.isConnected
+        ) {
+          return;
+        }
+        const currentPreviewEl = previewScrollRef.current;
+        if (!currentPreviewEl) return;
+        applySyncToPassivePane(source, view, currentPreviewEl);
+      });
+    },
+    [effectiveViewMode, acquireScrollLock, applySyncToPassivePane],
+  );
+
+  const handlePreviewScroll = React.useCallback(() => {
+    scheduleScrollSync("preview");
+  }, [scheduleScrollSync]);
+
+  React.useEffect(() => {
+    if (effectiveViewMode !== "split") {
+      entrySyncSourceRef.current = effectiveViewMode === "preview" ? "preview" : "editor";
+      wasSplitActiveRef.current = false;
+      clearScrollSyncHandles();
+      return;
+    }
+
+    if (!editorView || !editorView.dom.isConnected) {
+      return;
+    }
+
+    const onEditorScroll = () => {
+      scheduleScrollSync("editor");
+    };
+
+    const scrollDOM = editorView.scrollDOM;
+    scrollDOM.addEventListener("scroll", onEditorScroll, { passive: true });
+
+    if (!wasSplitActiveRef.current) {
+      const entrySource = entrySyncSourceRef.current;
+      const opposite = entrySource === "editor" ? "preview" : "editor";
+      if (activeScrollSourceRef.current !== opposite) {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+        }
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          const previewEl = previewScrollRef.current;
+          if (!mountedRef.current || !previewEl || !editorView.dom.isConnected) {
+            return;
+          }
+          wasSplitActiveRef.current = true;
+          if (activeScrollSourceRef.current === opposite) {
+            return;
+          }
+          applySyncToPassivePane(entrySource, editorView, previewEl);
+        });
+      }
+    }
+
+    return () => {
+      scrollDOM.removeEventListener("scroll", onEditorScroll);
+      clearScrollSyncHandles();
+    };
+  }, [
+    effectiveViewMode,
+    editorView,
+    applySyncToPassivePane,
+    clearScrollSyncHandles,
+    scheduleScrollSync,
+  ]);
 
   const basicSetupOptions = React.useMemo(
     () => ({
@@ -924,9 +1183,10 @@ function EditorSurface({
     }
   }, []);
 
-  const codeMirrorHeight = isFullscreen ? "100%" : height;
-  const codeMirrorMinHeight = isFullscreen ? "100%" : minHeight;
-  const codeMirrorMaxHeight = isFullscreen ? "none" : maxHeight;
+  const fillInline = fillHeight && !isFullscreen;
+  const codeMirrorHeight = isFullscreen ? "100%" : fillInline ? undefined : height;
+  const codeMirrorMinHeight = isFullscreen ? "100%" : fillInline ? undefined : minHeight;
+  const codeMirrorMaxHeight = isFullscreen ? "none" : fillInline ? undefined : maxHeight;
 
   return (
     <div
@@ -946,7 +1206,7 @@ function EditorSurface({
       className={cn(
         "rounded-lg border border-border bg-card transition-colors focus-within:ring-2 focus-within:ring-ring",
         readOnly && "opacity-95",
-        isFullscreen && "flex min-h-0 flex-1 flex-col",
+        (isFullscreen || fillInline) && "flex min-h-0 flex-1 flex-col",
       )}
     >
       <EditorToolbar
@@ -979,8 +1239,16 @@ function EditorSurface({
         className={cn(
           effectiveViewMode === "split" &&
             "grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0",
-          isFullscreen && "min-h-0 flex-1",
-          isFullscreen && effectiveViewMode !== "split" && "flex flex-col",
+          (isFullscreen || fillInline) && "min-h-0 flex-1",
+          (isFullscreen || fillInline) &&
+            effectiveViewMode !== "split" &&
+            "flex flex-col",
+          isFullscreen &&
+            effectiveViewMode === "split" &&
+            "md:grid-rows-[minmax(0,1fr)]",
+          fillInline &&
+            effectiveViewMode === "split" &&
+            "lg:grid-rows-[minmax(0,1fr)]",
         )}
       >
         {effectiveViewMode !== "preview" && (
@@ -991,6 +1259,8 @@ function EditorSurface({
               effectiveViewMode === "split" &&
                 "rounded-b-none md:rounded-bl-lg md:rounded-br-none",
               isFullscreen && "min-h-0 flex-1 [&_.cm-editor]:h-full",
+              fillInline &&
+                "flex min-h-[220px] max-h-[460px] flex-1 flex-col lg:h-full lg:max-h-none lg:min-h-0 [&_.cm-theme]:flex [&_.cm-theme]:min-h-0 [&_.cm-theme]:flex-auto [&_.cm-theme]:flex-col lg:[&_.cm-theme]:h-full [&_.cm-editor]:min-h-0 [&_.cm-editor]:flex-auto lg:[&_.cm-editor]:h-full [&_.cm-scroller]:overflow-auto",
             )}
           >
             <CodeMirror
@@ -1000,6 +1270,7 @@ function EditorSurface({
               onCreateEditor={(view) => {
                 ownViewRef.current = view;
                 activeViewRef.current = view;
+                setEditorView(view);
                 if (pendingSearchOpenRef.current) {
                   const pending = pendingSearchOpenRef.current;
                   pendingSearchOpenRef.current = null;
@@ -1034,16 +1305,21 @@ function EditorSurface({
                   : "overflow-hidden rounded-b-lg"
                 : "overflow-hidden rounded-b-lg md:rounded-bl-none md:rounded-br-lg",
               isFullscreen && "flex min-h-0 flex-1 flex-col",
+              fillInline &&
+                "flex min-h-[220px] max-h-[460px] flex-1 flex-col lg:h-full lg:max-h-none lg:min-h-0",
             )}
           >
             <MarkdownPreview
               value={value}
               variables={variables}
               accent={accent}
-              height={isFullscreen ? "100%" : height}
-              minHeight={isFullscreen ? "100%" : minHeight}
-              maxHeight={isFullscreen ? "none" : maxHeight}
+              height={isFullscreen ? "100%" : fillInline ? undefined : height}
+              minHeight={isFullscreen ? "100%" : fillInline ? undefined : minHeight}
+              maxHeight={isFullscreen ? "none" : fillInline ? undefined : maxHeight}
+              fillHeight={fillInline}
               className={isFullscreen ? "h-full flex-1" : undefined}
+              scrollContainerRef={previewScrollRef}
+              onScroll={effectiveViewMode === "split" ? handlePreviewScroll : undefined}
             />
           </div>
         )}
@@ -1085,6 +1361,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       title,
       defaultViewMode = "source",
       enableFullscreen = true,
+      fillHeight = false,
     },
     ref,
   ) {
@@ -1176,11 +1453,14 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
     const dialogTitle = title ?? ariaLabel ?? "编辑器";
 
     return (
-      <div className={className}>
+      <div className={cn(fillHeight && "flex min-h-0 flex-1 flex-col", className)}>
         {fullscreenOpen ? (
           <div
             style={{ minHeight }}
-            className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-xs text-muted-foreground"
+            className={cn(
+              "flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-xs text-muted-foreground",
+              fillHeight && "flex-1",
+            )}
           >
             <span>正在全屏编辑「{dialogTitle}」…</span>
             <Button
@@ -1209,6 +1489,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
             toolbarMode={toolbarMode}
             enableFullscreen={enableFullscreen}
             isFullscreen={false}
+            fillHeight={fillHeight}
             onToggleFullscreen={() => {
               if (language === "markdown") {
                 setFullscreenViewMode(inlineViewMode === "preview" ? "preview" : "split");
@@ -1248,6 +1529,7 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               toolbarMode={toolbarMode === "none" ? "compact" : toolbarMode}
               enableFullscreen={true}
               isFullscreen={true}
+              fillHeight={false}
               onToggleFullscreen={() => setFullscreenOpen(false)}
               viewMode={fullscreenViewMode}
               onChangeViewMode={setFullscreenViewMode}

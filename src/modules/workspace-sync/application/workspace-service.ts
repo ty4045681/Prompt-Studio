@@ -12,7 +12,7 @@ import type {
 } from "@/modules/version-control/domain/models";
 import {
   createDefaultGlobalWorkspaceState,
-  normalizeOnboardingTourState,
+  normalizeGlobalWorkspaceState,
   type GlobalWorkspaceStatePayload,
   type ProviderSecretUpdateInput,
 } from "@/modules/workspace-sync/domain/models";
@@ -102,16 +102,12 @@ export class WorkspaceService {
       activeBranch = "main";
     }
 
-    const parsed: Partial<GlobalWorkspaceStatePayload> = row
-      ? (JSON.parse(row.stateJson) as Partial<GlobalWorkspaceStatePayload>)
-      : {};
-    const workspaceState: GlobalWorkspaceStatePayload = {
-      ...createDefaultGlobalWorkspaceState(activeBranch),
-      ...parsed,
+    const parsed: unknown = row ? JSON.parse(row.stateJson) : {};
+    const workspaceState = normalizeGlobalWorkspaceState(
+      parsed,
       activeBranch,
-      revision: row?.revision ?? 1,
-      onboardingTour: normalizeOnboardingTourState(parsed.onboardingTour),
-    };
+      row?.revision ?? 1,
+    );
 
     const branchView = this.vcs.getEffectiveBranchView(userId, activeBranch);
     const providers = this.listUserProviderConfigs(userId);
@@ -190,12 +186,11 @@ export class WorkspaceService {
         });
       }
 
-      const nextGlobal: GlobalWorkspaceStatePayload = {
-        ...params.state,
-        activeBranch: targetBranch,
-        revision: existing.revision + 1,
-        onboardingTour: normalizeOnboardingTourState(params.state.onboardingTour),
-      };
+      const nextGlobal = normalizeGlobalWorkspaceState(
+        params.state,
+        targetBranch,
+        existing.revision + 1,
+      );
       const ok = this.repo.updateWorkspaceStateCas({
         userId: params.userId,
         expectedRevision: params.expectedRevision,

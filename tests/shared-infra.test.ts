@@ -229,6 +229,398 @@ describe("shared infrastructure", () => {
     expect(err.status).toBe(503);
   });
 
+  it("migrates SQLite v1 schema and legacy workspace/draft/run records to v2 losslessly and idempotently (Review Focus #2)", () => {
+    const dbPath = path.join(tmpDir, "v1-to-v2.db");
+    const { DatabaseSync } = loadNodeSqlite();
+    const rawDb = new DatabaseSync(dbPath);
+
+    rawDb.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL
+      );
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        username_key TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'branch_editor',
+        active_session_id TEXT,
+        session_epoch INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE user_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        epoch INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        device_label TEXT NOT NULL,
+        evicted_by_device TEXT,
+        evicted_at TEXT,
+        last_active_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE role_upgrade_requests (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reviewer_user_id TEXT,
+        review_note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE governance_audit_logs (
+        id TEXT PRIMARY KEY,
+        actor_user_id TEXT NOT NULL,
+        target_user_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        from_role TEXT,
+        to_role TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE vcs_blobs (
+        blob_hash TEXT PRIMARY KEY,
+        snapshot_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE vcs_commits (
+        id TEXT PRIMARY KEY,
+        blob_hash TEXT NOT NULL,
+        parent_commit_ids_json TEXT NOT NULL,
+        branch_hint TEXT NOT NULL,
+        author_user_id TEXT NOT NULL,
+        author_username TEXT NOT NULL,
+        message TEXT NOT NULL,
+        change_summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (blob_hash) REFERENCES vcs_blobs(blob_hash)
+      );
+      CREATE TABLE vcs_branches (
+        name TEXT PRIMARY KEY,
+        head_commit_id TEXT NOT NULL,
+        is_protected INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (head_commit_id) REFERENCES vcs_commits(id)
+      );
+      CREATE TABLE vcs_merge_requests (
+        id TEXT PRIMARY KEY,
+        source_branch TEXT NOT NULL,
+        target_branch TEXT NOT NULL DEFAULT 'main',
+        author_user_id TEXT NOT NULL,
+        author_username TEXT NOT NULL,
+        status TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        evidence_group_ids_json TEXT NOT NULL DEFAULT '[]',
+        merged_commit_id TEXT,
+        reviewer_user_id TEXT,
+        review_note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE user_branch_drafts (
+        user_id TEXT NOT NULL,
+        branch_name TEXT NOT NULL,
+        base_commit_id TEXT NOT NULL,
+        snapshot_json TEXT,
+        runtime_state_json TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, branch_name),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (branch_name) REFERENCES vcs_branches(name) ON DELETE CASCADE
+      );
+      CREATE TABLE user_workspace_states (
+        user_id TEXT PRIMARY KEY,
+        active_branch TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        state_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE user_provider_secrets (
+        user_id TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        api_key_ciphertext TEXT,
+        key_mask TEXT NOT NULL DEFAULT '',
+        base_url TEXT,
+        custom_models_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, provider_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE comparison_groups (
+        id TEXT PRIMARY KEY,
+        input_hash TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        created_by TEXT NOT NULL DEFAULT 'local',
+        owner_user_id TEXT NOT NULL DEFAULT 'legacy',
+        branch_name TEXT NOT NULL DEFAULT 'main',
+        base_commit_id TEXT,
+        lifecycle_status TEXT NOT NULL DEFAULT 'draft',
+        published_version TEXT,
+        title TEXT NOT NULL,
+        stage1_inputs_json TEXT NOT NULL,
+        stage1_output_json TEXT NOT NULL,
+        stage2_inputs_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE experiment_runs (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL,
+        group_hash TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT 'default',
+        created_by TEXT NOT NULL DEFAULT 'local',
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        temperature REAL NOT NULL,
+        stage1_model TEXT NOT NULL,
+        stage2_output_json TEXT NOT NULL,
+        rendered_prompt_json TEXT NOT NULL,
+        raw_response TEXT NOT NULL,
+        latency_ms INTEGER NOT NULL,
+        usage_json TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (group_id) REFERENCES comparison_groups(id) ON DELETE CASCADE
+      );
+      CREATE INDEX idx_runs_group_created ON experiment_runs (group_id, created_at ASC);
+      CREATE TABLE notifications (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        commit_id TEXT NOT NULL,
+        source_branch TEXT NOT NULL,
+        actor_user_id TEXT NOT NULL,
+        actor_username TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE user_notification_cursors (
+        user_id TEXT PRIMARY KEY,
+        last_popup_ack_seq INTEGER NOT NULL DEFAULT 0,
+        last_seen_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE TABLE domain_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        target_user_id TEXT,
+        target_session_id TEXT,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-12-01T00:00:00.000Z');
+      INSERT INTO users (id, username_key, display_name, role, created_at, updated_at)
+        VALUES ('u1', 'alice', 'Alice', 'main_maintainer', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      INSERT INTO vcs_blobs (blob_hash, snapshot_json, created_at)
+        VALUES ('blob-1', '{}', '2026-12-01T00:00:00.000Z');
+      INSERT INTO vcs_commits (id, blob_hash, parent_commit_ids_json, branch_hint, author_user_id, author_username, message, change_summary_json, created_at)
+        VALUES ('commit-1', 'blob-1', '[]', 'main', 'u1', 'Alice', 'init', '{}', '2026-12-01T00:00:00.000Z');
+      INSERT INTO vcs_branches (name, head_commit_id, is_protected, created_by_user_id, created_at, updated_at)
+        VALUES ('work/alice', 'commit-1', 0, 'u1', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z');
+      INSERT INTO comparison_groups (
+        id, input_hash, tenant_id, created_by, owner_user_id, branch_name,
+        title, stage1_inputs_json, stage1_output_json, stage2_inputs_json, created_at, updated_at
+      ) VALUES (
+        'grp-v1', 'hash-v1', 'default', 'Alice', 'u1', 'work/alice',
+        'v1 Group', '{}', '{}', '{}', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'
+      );
+      INSERT INTO experiment_runs (
+        id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
+        temperature, stage1_model, stage2_output_json, rendered_prompt_json,
+        raw_response, latency_ms, usage_json, created_at
+      ) VALUES (
+        'run-v1', 'grp-v1', 'hash-v1', 'default', 'Alice', 'openai', 'gpt-4.1',
+        0.35, 'openai:gpt-4.1', '{}', '{}', '{}', 420, NULL, '2026-12-01T00:00:00.000Z'
+      );
+    `);
+
+    const v1WorkspaceJson = JSON.stringify({
+      activeBranch: "work/alice",
+      revision: 3,
+      stage1Target: { providerId: "openai", modelId: "gpt-4.1" },
+      stage1Temp: 0.4,
+      stage1Collapsed: false,
+      stage2ParallelMode: true,
+      stage2SingleTarget: { providerId: "qwen", modelId: "qwen-max" },
+      stage2MultiTargets: [{ providerId: "openai", modelId: "gpt-4.1" }],
+      stage2Temp: 0.6,
+      stage2Collapsed: false,
+      comparisonUi: { selectedGroupId: null, scope: "mine", viewMode: "table" },
+      uiPreferences: { theme: "dark", fontSize: "md" },
+    });
+    rawDb
+      .prepare(
+        `INSERT INTO user_workspace_states (user_id, active_branch, revision, state_json, updated_at)
+         VALUES ('u1', 'work/alice', 3, ?, '2026-12-01T00:00:00.000Z')`,
+      )
+      .run(v1WorkspaceJson);
+
+    const v1RuntimeJson = JSON.stringify({
+      stage1Result: {
+        providerId: "openai",
+        modelId: "gpt-4.1",
+        result: { thinking_process: "t", recommended_scene: "s", recommended_domain: "d" },
+        renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
+        rawResponse: "{}",
+        latencyMs: 300,
+        usage: null,
+      },
+      stage1Error: null,
+      stage2Stage1Result: { thinking_process: "t", recommended_scene: "s", recommended_domain: "d" },
+      stage2FenceData: "{}",
+      stage2DataSnapshot: "{}",
+      stage2SkillName: null,
+      stage2SkillContent: "",
+      stage2Locked: false,
+      stage2LockedInputs: null,
+      syncFence: true,
+      syncSnapshot: true,
+      skillMatchStatus: "bare",
+      stage2Runs: [
+        {
+          ok: true,
+          providerId: "openai",
+          modelId: "gpt-4.1",
+          result: {
+            thinking_process: "t2",
+            selected_tool: "tool",
+            card_title: "title",
+            card_body: "body",
+            card_buttons: [],
+            broadcast_text: "voice",
+            urgency_level: "高",
+            reminder_level: "强弹窗",
+          },
+          rawResponse: "{}",
+          latencyMs: 200,
+          usage: null,
+        },
+        {
+          ok: false,
+          providerId: "qwen",
+          modelId: "qwen-max",
+          errorCode: "UPSTREAM_ERROR",
+          message: "timeout",
+          latencyMs: 1000,
+        },
+      ],
+      stage2LastPrompt: null,
+      justSavedGroup: false,
+    });
+    rawDb
+      .prepare(
+        `INSERT INTO user_branch_drafts (user_id, branch_name, base_commit_id, snapshot_json, runtime_state_json, updated_at)
+         VALUES ('u1', 'work/alice', 'commit-1', NULL, ?, '2026-12-01T00:00:00.000Z')`,
+      )
+      .run(v1RuntimeJson);
+    rawDb.close();
+
+    const db = openSqliteDatabase(dbPath);
+    try {
+      runMigrations(db);
+      const firstWsJson = (
+        db.prepare("SELECT state_json FROM user_workspace_states WHERE user_id = 'u1'").get() as {
+          state_json: string;
+        }
+      ).state_json;
+      const firstRtJson = (
+        db
+          .prepare(
+            "SELECT runtime_state_json FROM user_branch_drafts WHERE user_id = 'u1' AND branch_name = 'work/alice'",
+          )
+          .get() as { runtime_state_json: string }
+      ).runtime_state_json;
+
+      // Second invocation must be strictly idempotent
+      runMigrations(db);
+
+      const versions = (
+        db.prepare("SELECT version FROM schema_migrations ORDER BY version ASC").all() as Array<{
+          version: number;
+        }>
+      ).map((r) => r.version);
+      expect(versions).toContain(2);
+      expect(versions).toEqual([1, 2]);
+
+      const runColumns = (
+        db.prepare("PRAGMA table_info(experiment_runs)").all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(runColumns).not.toContain("temperature");
+      expect(runColumns).toContain("params_json");
+
+      const runIndexes = (
+        db.prepare("PRAGMA index_list(experiment_runs)").all() as Array<{ name: string }>
+      ).map((i) => i.name);
+      expect(runIndexes).toContain("idx_runs_group_created");
+
+      const fkState = db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number };
+      expect(fkState.foreign_keys).toBe(1);
+
+      const migratedRunRow = db
+        .prepare("SELECT params_json FROM experiment_runs WHERE id = 'run-v1'")
+        .get() as { params_json: string };
+      expect(JSON.parse(migratedRunRow.params_json)).toEqual({ temperature: 0.35 });
+
+      const secondWsJson = (
+        db.prepare("SELECT state_json FROM user_workspace_states WHERE user_id = 'u1'").get() as {
+          state_json: string;
+        }
+      ).state_json;
+      expect(secondWsJson).toBe(firstWsJson);
+      const migratedWs = JSON.parse(secondWsJson) as Record<string, unknown>;
+      expect(migratedWs.stage1Params).toEqual({ temperature: 0.4 });
+      expect(migratedWs.stage2SingleParams).toEqual({ temperature: 0.6 });
+      expect(migratedWs.stage2ParallelSlots).toEqual([
+        {
+          slotId: expect.any(String),
+          providerId: "openai",
+          modelId: "gpt-4.1",
+          params: { temperature: 0.6 },
+        },
+      ]);
+      expect(
+        ((migratedWs.stage2ParallelSlots as Array<{ slotId: string }>)[0]?.slotId ?? "").length,
+      ).toBeGreaterThan(0);
+      expect("stage1Temp" in migratedWs).toBe(false);
+      expect("stage2Temp" in migratedWs).toBe(false);
+      expect("stage2MultiTargets" in migratedWs).toBe(false);
+
+      const secondRtJson = (
+        db
+          .prepare(
+            "SELECT runtime_state_json FROM user_branch_drafts WHERE user_id = 'u1' AND branch_name = 'work/alice'",
+          )
+          .get() as { runtime_state_json: string }
+      ).runtime_state_json;
+      expect(secondRtJson).toBe(firstRtJson);
+      const migratedRt = JSON.parse(secondRtJson) as {
+        stage1Result: { params?: unknown };
+        stage2Runs: Array<{ ok: boolean; slotId?: string; params?: unknown }>;
+      };
+      expect(migratedRt.stage1Result.params).toEqual({});
+      expect(migratedRt.stage2Runs).toHaveLength(2);
+      for (const cachedRun of migratedRt.stage2Runs) {
+        expect(cachedRun.params).toEqual({});
+        expect(typeof cachedRun.slotId).toBe("string");
+        expect((cachedRun.slotId ?? "").length).toBeGreaterThan(0);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it("maps real two-connection SQLITE_BUSY to 503 DB_BUSY_RETRY in UnitOfWork & ExperimentRepository (I4/I5)", async () => {
     const dbPath = path.join(tmpDir, "busy.db");
     const db1 = openSqliteDatabase(dbPath);

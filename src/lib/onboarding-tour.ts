@@ -86,10 +86,10 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
     chapter: "setup",
     title: "第 1 步准备：模型与 Key 配置",
     summary:
-      "在让 AI 跑起来之前，需要先给至少一个模型服务商填好 API Key（或使用团队已预置的默认服务）。你的个人 Key 会加密存在自己账号下，换设备登录也能自动同步。",
+      "在让 AI 跑起来之前，需要先确认至少一个模型服务商已就绪（填写个人 API Key 或使用团队默认服务），并将想用的模型加入白名单。个人 Key 与已选模型都会加密或云端同步到自己账号下。",
     highlights: [
-      "点这里打开抽屉，支持填写 API Key、自定义网关地址（Base URL）以及拉取最新模型列表。",
-      "按钮上的数字徽标（如 1/6）代表当前已就绪、可直接调用的服务商数量。",
+      "点这里打开抽屉，支持填写 API Key、自定义网关地址（Base URL），拉取服务端模型后点选、筛选 ≤30 个批量添加或手动新增模型 ID。",
+      "主页下拉严格只显示你在抽屉里已添加的白名单模型；按钮上的数字徽标（如 1/6）代表当前已就绪的服务商数量。",
     ],
     targetTourId: "topbar-providers",
     preferredPlacement: "bottom",
@@ -161,11 +161,11 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
   {
     id: "stage1-run",
     chapter: "pipeline",
-    title: "运行 Stage 1：选模型、调温度并预览",
+    title: "运行 Stage 1：选模型、调参数并预览",
     summary:
-      "选好模型后即可运行 Stage 1。运行结果会给出思考过程、推荐场景以及最关键的「推荐决策域」，用来驱动下一阶段。",
+      "从白名单选好模型后即可运行 Stage 1。运行结果会给出思考过程、推荐场景以及最关键的「推荐决策域」，用来驱动下一阶段。",
     highlights: [
-      "「T=」代表温度（Temperature）：数值越低（如 0.2）回答越稳重标准，越高越有发散创意。",
+      "点击参数按钮（如 T=0.2）可配置 Temperature（0–2，支持留空）、推理强度，以及折叠区内的 Top P、Max Tokens、惩罚项与 Seed 共 7 项参数。",
       "发送前推荐点「完整 Prompt」检查变量替换后的最终文本，确认无误再点「运行 Stage 1」。",
     ],
     targetTourId: "stage1-actions",
@@ -200,10 +200,10 @@ export const ONBOARDING_TOUR_STEPS: TourStepDefinition[] = [
     chapter: "pipeline",
     title: "Stage 2 调优：锁定入参 & 多模型并行",
     summary:
-      "Stage 2 负责生成真正呈现在车机屏幕上的推荐标题、话术与按钮文案。你可以一边调 Prompt，一边让多个大模型同时作答。",
+      "Stage 2 负责生成真正呈现在车机屏幕上的推荐标题、话术与按钮文案。你可以一边调 Prompt，一边配置多组模型与参数并行作答。",
     highlights: [
-      "想公平对比不同模型时，打开「锁定入参」开关——它会把上下文冻住，防止误改变量影响评测。",
-      "切换到「多模型并行」可一次勾选多个模型同时开跑，下方能实时预览车机卡片效果并一键「保存到对比集」。",
+      "想公平对比不同模型或参数时，打开「锁定入参」开关——它会把上下文冻住，防止误改变量影响评测。",
+      "切换到「多模型并行」可配置 1–4 个独立槽位（每槽位自选模型与 7 项参数，支持复制槽位、同步参数到全部与移除），并发运行后可实时预览车机卡片并「保存到对比集」。",
     ],
     targetTourId: "stage2-header",
     preferredPlacement: "bottom",

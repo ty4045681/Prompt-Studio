@@ -14,21 +14,23 @@ import {
   Lock,
   LockOpen,
   Play,
-  SlidersHorizontal,
+  Plus,
   Upload,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
 import { CarCardPreview } from "@/components/studio/car-card-preview";
 import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
-import { MultiModelPopover, SingleModelSelect } from "@/components/studio/model-selector";
+import { ModelParamsPopover } from "@/components/studio/model-params-popover";
+import { SingleModelSelect } from "@/components/studio/model-selector";
 import { PromptEditorCard } from "@/components/studio/prompt-editor-card";
 import { PromptPreviewDialog } from "@/components/studio/prompt-preview-dialog";
 import { RawResponseDialog } from "@/components/studio/raw-response-dialog";
+import { Stage2ParallelSlotsBar } from "@/components/studio/stage2-parallel-slots-bar";
 import { TokenUsageDisplay } from "@/components/studio/token-usage-badge";
 import {
   getReminderBadgeStyle,
   getUrgencyBadgeStyle,
-  type RemoteModelsMap,
+  listAvailableWhitelistTargets,
   type Stage2RunItemView,
   type Stage2RunSuccessView,
 } from "@/components/studio/types";
@@ -37,7 +39,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -56,10 +57,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { STAGE2_VARIABLES } from "@/lib/constants";
+import { STAGE2_MAX_PARALLEL_MODELS, STAGE2_VARIABLES } from "@/lib/constants";
+import {
+  DEFAULT_MODEL_PARAMS,
+  formatModelParamsSummary,
+  generateSlotId,
+} from "@/lib/model-params";
 import { detectStage2VariableUsage, renderStage2Prompt } from "@/lib/prompt-engine";
 import { cn } from "@/lib/utils";
 import type {
+  ModelCallParams,
   ModelTarget,
   ProviderPublicInfo,
   ProviderUserOverridesMap,
@@ -67,6 +74,7 @@ import type {
   SkillMeta,
   Stage1Output,
   Stage2Inputs,
+  Stage2RunSlot,
 } from "@/types/studio";
 
 interface Stage2PanelProps {
@@ -88,15 +96,14 @@ interface Stage2PanelProps {
   onOpenSkillDoc: (fileName?: string) => void;
   providers: ProviderPublicInfo[];
   overrides: ProviderUserOverridesMap;
-  remoteModels?: RemoteModelsMap;
   parallelMode: boolean;
   onChangeParallelMode: (parallel: boolean) => void;
   singleTarget: ModelTarget | null;
   onChangeSingleTarget: (t: ModelTarget) => void;
-  multiTargets: ModelTarget[];
-  onChangeMultiTargets: (targets: ModelTarget[]) => void;
-  temperature: number;
-  onChangeTemperature: (t: number) => void;
+  singleParams: ModelCallParams;
+  onChangeSingleParams: (next: ModelCallParams) => void;
+  parallelSlots: Stage2RunSlot[];
+  onChangeParallelSlots: (next: Stage2RunSlot[]) => void;
   running: boolean;
   elapsedMs: number;
   collapsed?: boolean;
@@ -106,7 +113,7 @@ interface Stage2PanelProps {
   savingComparison: boolean;
   justSavedGroup: boolean;
   onRun: () => void;
-  onRetrySingle: (target: ModelTarget) => void;
+  onRetrySlot: (slot: Stage2RunSlot) => void;
   onSaveComparison: () => void;
   onOpenProviders: () => void;
 }
@@ -130,15 +137,14 @@ export function Stage2Panel({
   onOpenSkillDoc,
   providers,
   overrides,
-  remoteModels,
   parallelMode,
   onChangeParallelMode,
   singleTarget,
   onChangeSingleTarget,
-  multiTargets,
-  onChangeMultiTargets,
-  temperature,
-  onChangeTemperature,
+  singleParams,
+  onChangeSingleParams,
+  parallelSlots,
+  onChangeParallelSlots,
   running,
   elapsedMs,
   collapsed: controlledCollapsed,
@@ -148,7 +154,7 @@ export function Stage2Panel({
   savingComparison,
   justSavedGroup,
   onRun,
-  onRetrySingle,
+  onRetrySlot,
   onSaveComparison,
   onOpenProviders,
 }: Stage2PanelProps) {
@@ -192,9 +198,42 @@ export function Stage2Panel({
     [previewOpen, inputs],
   );
 
+  const availableTargets = React.useMemo<ModelTarget[]>(
+    () => listAvailableWhitelistTargets(providers, overrides),
+    [providers, overrides],
+  );
+
+  const firstAvailableTarget = availableTargets[0] ?? null;
+
+  const handleAddSlot = () => {
+    if (
+      running ||
+      parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS ||
+      !firstAvailableTarget
+    ) {
+      return;
+    }
+    const existingPairs = new Set(
+      parallelSlots.map((s) => `${s.providerId}::${s.modelId}`),
+    );
+    const chosen =
+      availableTargets.find(
+        (t) => !existingPairs.has(`${t.providerId}::${t.modelId}`),
+      ) ?? firstAvailableTarget;
+    onChangeParallelSlots([
+      ...parallelSlots,
+      {
+        slotId: generateSlotId(),
+        providerId: chosen.providerId,
+        modelId: chosen.modelId,
+        params: { ...DEFAULT_MODEL_PARAMS },
+      },
+    ]);
+  };
+
   const skillBlocking = hasStage1Result && skillMatchStatus === "missing";
   const hasSelectedModel = parallelMode
-    ? multiTargets.length > 0
+    ? parallelSlots.length > 0
     : Boolean(singleTarget);
   const canRun = hasStage1Result && !skillBlocking && !running && hasSelectedModel;
 
@@ -290,62 +329,63 @@ export function Stage2Panel({
           </div>
 
           {parallelMode ? (
-            <MultiModelPopover
-              providers={providers}
-              overrides={overrides}
-              remoteModels={remoteModels}
-              selected={multiTargets}
-              onChange={onChangeMultiTargets}
-              disabled={running}
-            />
-          ) : (
-            <SingleModelSelect
-              providers={providers}
-              overrides={overrides}
-              remoteModels={remoteModels}
-              value={singleTarget}
-              onChange={onChangeSingleTarget}
-              disabled={running}
-              ariaLabel="Stage 2 模型选择"
-            />
-          )}
-
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-9 gap-1 px-2.5 font-mono text-xs tabular-nums"
+            <>
+              <Badge
+                variant="secondary"
+                className="h-9 px-2.5 font-mono text-xs tabular-nums"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                T={temperature.toFixed(1)}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-60 space-y-2">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="s2-temp">Temperature</Label>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {temperature.toFixed(2)}
-                </span>
-              </div>
-              <Input
-                id="s2-temp"
-                type="number"
-                min={0}
-                max={1.5}
-                step={0.1}
-                value={temperature}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) {
-                    onChangeTemperature(Math.min(1.5, Math.max(0, v)));
+                并行槽位 {parallelSlots.length}/{STAGE2_MAX_PARALLEL_MODELS}
+              </Badge>
+              <span
+                title={
+                  !firstAvailableTarget
+                    ? "暂无已选模型，请在右上角「模型与 Key」勾选或添加模型"
+                    : parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS
+                      ? `最多支持 ${STAGE2_MAX_PARALLEL_MODELS} 个并行槽位`
+                      : running
+                        ? "运行中，暂不可添加槽位"
+                        : "添加并行槽位"
+                }
+                className="inline-flex"
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    running ||
+                    parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS ||
+                    !firstAvailableTarget
                   }
-                }}
-                className="h-8 font-mono text-xs"
+                  onClick={handleAddSlot}
+                  className="h-9 gap-1 px-2.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加槽位
+                </Button>
+              </span>
+            </>
+          ) : (
+            <>
+              <SingleModelSelect
+                providers={providers}
+                overrides={overrides}
+                value={singleTarget}
+                onChange={onChangeSingleTarget}
+                disabled={running}
+                ariaLabel="Stage 2 模型选择"
+                onOpenProviders={onOpenProviders}
               />
-            </PopoverContent>
-          </Popover>
+              <ModelParamsPopover
+                value={singleParams}
+                onChange={onChangeSingleParams}
+                providerId={singleTarget?.providerId}
+                disabled={running}
+                align="end"
+                ariaLabel="Stage 2 单模型调用参数"
+              />
+            </>
+          )}
 
           <Button
             type="button"
@@ -384,6 +424,17 @@ export function Stage2Panel({
       </CardHeader>
 
       <CardContent className="space-y-4 pt-4">
+        {parallelMode && (
+          <Stage2ParallelSlotsBar
+            slots={parallelSlots}
+            onChangeSlots={onChangeParallelSlots}
+            providers={providers}
+            overrides={overrides}
+            disabled={running}
+            onOpenProviders={onOpenProviders}
+          />
+        )}
+
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -539,146 +590,168 @@ export function Stage2Panel({
                   />
                 </div>
 
-                <div className="space-y-2.5 lg:border-l lg:border-border/70 lg:pl-5">
-                  <div className="text-xs font-semibold tracking-wide text-muted-foreground">
-                    上下文与承接输入
-                  </div>
-                  <Tabs defaultValue="skill" className="flex flex-col">
-                    <TabsList className="w-full flex-wrap justify-start">
-                      <TabsTrigger value="skill">命中 Skill</TabsTrigger>
-                      <TabsTrigger value="fence">围栏数据</TabsTrigger>
-                      <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
-                      <TabsTrigger value="stage1">Stage 1 结果</TabsTrigger>
-                    </TabsList>
+                <div className="lg:relative lg:border-l lg:border-border/70 lg:pl-5">
+                  <div className="flex flex-col space-y-2.5 lg:absolute lg:inset-y-0 lg:right-0 lg:left-5">
+                    <div className="shrink-0 text-xs font-semibold tracking-wide text-muted-foreground">
+                      上下文与承接输入
+                    </div>
+                    <Tabs defaultValue="skill" className="flex min-h-0 flex-1 flex-col">
+                      <TabsList className="h-auto min-h-9 w-full shrink-0 flex-wrap justify-start">
+                        <TabsTrigger value="skill">命中 Skill</TabsTrigger>
+                        <TabsTrigger value="fence">围栏数据</TabsTrigger>
+                        <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
+                        <TabsTrigger value="stage1">Stage 1 结果</TabsTrigger>
+                      </TabsList>
 
-                    <TabsContent value="skill" className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {inputs.skillName ?? "未加载 Skill"}
-                        </span>
-                        {inputs.skillName && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
-                            className="h-7 px-2 text-xs"
-                          >
-                            在 Skill 库编辑
-                          </Button>
-                        )}
-                      </div>
-                      <CodeEditor
-                        value={inputs.skillContent}
-                        onChange={(val) =>
-                          !locked && onChangeInputs({ ...inputs, skillContent: val })
-                        }
-                        language="markdown"
-                        readOnly={locked}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 2 Skill 文档内容"
-                        title="命中 Skill 文档"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="fence" className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          id="sync-fence"
-                          checked={syncFence}
-                          disabled={locked}
-                          onCheckedChange={onToggleSyncFence}
-                        />
-                        <Label htmlFor="sync-fence" className="cursor-pointer text-xs">
-                          同步 Stage 1
-                        </Label>
-                      </div>
-                      <CodeEditor
-                        value={inputs.fenceData}
-                        onChange={(val) =>
-                          !locked &&
-                          !syncFence &&
-                          onChangeInputs({ ...inputs, fenceData: val })
-                        }
-                        language="json"
-                        readOnly={locked || syncFence}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 2 围栏数据"
-                        title="Stage 2 围栏数据"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="snapshot" className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <Switch
-                          id="sync-snap"
-                          checked={syncSnapshot}
-                          disabled={locked}
-                          onCheckedChange={onToggleSyncSnapshot}
-                        />
-                        <Label htmlFor="sync-snap" className="cursor-pointer text-xs">
-                          同步 Stage 1
-                        </Label>
-                      </div>
-                      <CodeEditor
-                        value={inputs.dataSnapshot}
-                        onChange={(val) =>
-                          !locked &&
-                          !syncSnapshot &&
-                          onChangeInputs({ ...inputs, dataSnapshot: val })
-                        }
-                        language="json"
-                        readOnly={locked || syncSnapshot}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 2 真实数据快照"
-                        title="Stage 2 真实数据快照"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="stage1" className="space-y-3 pt-1">
-                      <div className="space-y-1.5">
-                        <Label htmlFor="s2-s1-scene">推荐场景</Label>
-                        <Input
-                          id="s2-s1-scene"
-                          value={inputs.stage1Result.recommended_scene}
-                          readOnly={locked}
-                          disabled={locked}
-                          onChange={(e) =>
-                            updateStage1Field({ recommended_scene: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="s2-s1-domain">推荐的决策域</Label>
-                        <Input
-                          id="s2-s1-domain"
-                          value={inputs.stage1Result.recommended_domain}
-                          readOnly={locked}
-                          disabled={locked}
-                          onChange={(e) =>
-                            updateStage1Field({ recommended_domain: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label>Stage 1 思考过程</Label>
+                      <TabsContent
+                        value="skill"
+                        className="flex min-h-0 flex-1 flex-col space-y-2 data-[state=inactive]:hidden"
+                      >
+                        <div className="flex shrink-0 items-center justify-between">
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {inputs.skillName ?? "未加载 Skill"}
+                          </span>
+                          {inputs.skillName && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onOpenSkillDoc(inputs.skillName ?? undefined)}
+                              className="h-7 px-2 text-xs"
+                            >
+                              在 Skill 库编辑
+                            </Button>
+                          )}
+                        </div>
                         <CodeEditor
-                          value={inputs.stage1Result.thinking_process}
-                          onChange={(val) => updateStage1Field({ thinking_process: val })}
+                          value={inputs.skillContent}
+                          onChange={(val) =>
+                            !locked && onChangeInputs({ ...inputs, skillContent: val })
+                          }
                           language="markdown"
                           readOnly={locked}
-                          minHeight="210px"
-                          maxHeight="280px"
-                          ariaLabel="Stage 2 承接的 Stage 1 思考过程"
-                          title="Stage 1 思考过程"
-                          toolbarMode="compact"
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 2 Skill 文档内容"
+                          title="命中 Skill 文档"
                         />
-                      </div>
-                    </TabsContent>
-                  </Tabs>
+                      </TabsContent>
+
+                      <TabsContent
+                        value="fence"
+                        className="flex min-h-0 flex-1 flex-col space-y-2 data-[state=inactive]:hidden"
+                      >
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Switch
+                            id="sync-fence"
+                            checked={syncFence}
+                            disabled={locked}
+                            onCheckedChange={onToggleSyncFence}
+                          />
+                          <Label htmlFor="sync-fence" className="cursor-pointer text-xs">
+                            同步 Stage 1
+                          </Label>
+                        </div>
+                        <CodeEditor
+                          value={inputs.fenceData}
+                          onChange={(val) =>
+                            !locked &&
+                            !syncFence &&
+                            onChangeInputs({ ...inputs, fenceData: val })
+                          }
+                          language="json"
+                          readOnly={locked || syncFence}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 2 围栏数据"
+                          title="Stage 2 围栏数据"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="snapshot"
+                        className="flex min-h-0 flex-1 flex-col space-y-2 data-[state=inactive]:hidden"
+                      >
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Switch
+                            id="sync-snap"
+                            checked={syncSnapshot}
+                            disabled={locked}
+                            onCheckedChange={onToggleSyncSnapshot}
+                          />
+                          <Label htmlFor="sync-snap" className="cursor-pointer text-xs">
+                            同步 Stage 1
+                          </Label>
+                        </div>
+                        <CodeEditor
+                          value={inputs.dataSnapshot}
+                          onChange={(val) =>
+                            !locked &&
+                            !syncSnapshot &&
+                            onChangeInputs({ ...inputs, dataSnapshot: val })
+                          }
+                          language="json"
+                          readOnly={locked || syncSnapshot}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 2 真实数据快照"
+                          title="Stage 2 真实数据快照"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="stage1"
+                        className="flex min-h-0 flex-1 flex-col space-y-3 pt-1 data-[state=inactive]:hidden"
+                      >
+                        <div className="shrink-0 space-y-1.5">
+                          <Label htmlFor="s2-s1-scene">推荐场景</Label>
+                          <Input
+                            id="s2-s1-scene"
+                            value={inputs.stage1Result.recommended_scene}
+                            readOnly={locked}
+                            disabled={locked}
+                            onChange={(e) =>
+                              updateStage1Field({ recommended_scene: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="shrink-0 space-y-1.5">
+                          <Label htmlFor="s2-s1-domain">推荐的决策域</Label>
+                          <Input
+                            id="s2-s1-domain"
+                            value={inputs.stage1Result.recommended_domain}
+                            readOnly={locked}
+                            disabled={locked}
+                            onChange={(e) =>
+                              updateStage1Field({ recommended_domain: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="flex min-h-0 flex-1 flex-col space-y-1.5">
+                          <Label className="shrink-0">Stage 1 思考过程</Label>
+                          <CodeEditor
+                            value={inputs.stage1Result.thinking_process}
+                            onChange={(val) => updateStage1Field({ thinking_process: val })}
+                            language="markdown"
+                            readOnly={locked}
+                            minHeight="210px"
+                            maxHeight="280px"
+                            fillHeight
+                            className="flex min-h-0 flex-1 flex-col"
+                            ariaLabel="Stage 2 承接的 Stage 1 思考过程"
+                            title="Stage 1 思考过程"
+                            toolbarMode="compact"
+                          />
+                        </div>
+                      </TabsContent>
+                    </Tabs>
+                  </div>
                 </div>
               </div>
 
@@ -799,7 +872,7 @@ export function Stage2Panel({
             <div className="space-y-2 rounded-xl border border-border bg-card p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>
-                  正在并发调用 {parallelMode ? multiTargets.length : 1} 个模型…
+                  正在并发调用 {parallelMode ? parallelSlots.length : 1} 个模型…
                 </span>
                 <span className="font-mono tabular-nums">
                   {(elapsedMs / 1000).toFixed(1)}s
@@ -814,7 +887,7 @@ export function Stage2Panel({
             <div className="space-y-2">
               {failedRuns.map((errItem) => (
                 <div
-                  key={`${errItem.providerId}:${errItem.modelId}`}
+                  key={errItem.slotId}
                   className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-sm text-rose-900 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-100"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
@@ -823,6 +896,12 @@ export function Stage2Panel({
                       <span className="font-mono text-xs">
                         {errItem.providerId}:{errItem.modelId}
                       </span>
+                      <Badge
+                        variant="outline"
+                        className="font-mono text-[11px] font-normal tabular-nums"
+                      >
+                        {formatModelParamsSummary(errItem.params)}
+                      </Badge>
                       <Badge variant="danger">{errItem.errorCode}</Badge>
                     </div>
                     <p className="text-xs">{errItem.message}</p>
@@ -851,7 +930,7 @@ export function Stage2Panel({
                         variant="outline"
                         onClick={() =>
                           setRawModal({
-                            title: `${errItem.providerId}:${errItem.modelId} 原始输出`,
+                            title: `${errItem.providerId}:${errItem.modelId} · ${formatModelParamsSummary(errItem.params)} · 原始输出`,
                             rawResponse: errItem.rawContent ?? "",
                             rendered: lastRenderedPrompt,
                           })
@@ -864,9 +943,11 @@ export function Stage2Panel({
                       type="button"
                       size="sm"
                       onClick={() =>
-                        onRetrySingle({
+                        onRetrySlot({
+                          slotId: errItem.slotId,
                           providerId: errItem.providerId,
                           modelId: errItem.modelId,
+                          params: errItem.params,
                         })
                       }
                     >
@@ -902,7 +983,7 @@ export function Stage2Panel({
                 </TableHeader>
                 <TableBody>
                   {successfulRuns.map((run, idx) => {
-                    const rowKey = `${run.providerId}:${run.modelId}:${idx}`;
+                    const rowKey = run.slotId || `${run.providerId}:${run.modelId}:${idx}`;
                     const expanded = Boolean(expandedRows[rowKey]);
                     const selected = idx === selectedPreviewIdx;
                     return (
@@ -916,8 +997,10 @@ export function Stage2Panel({
                           <div className="font-semibold text-foreground">
                             {run.providerId}:{run.modelId}
                           </div>
-                          <div className="text-muted-foreground">
-                            {run.latencyMs} ms
+                          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                            <span>{run.latencyMs} ms</span>
+                            <span>·</span>
+                            <span>{formatModelParamsSummary(run.params)}</span>
                           </div>
                           <TokenUsageDisplay usage={run.usage} />
                         </TableCell>
@@ -996,7 +1079,7 @@ export function Stage2Panel({
                             onClick={(e) => {
                               e.stopPropagation();
                               setRawModal({
-                                title: `${run.providerId}:${run.modelId} 原始输出`,
+                                title: `${run.providerId}:${run.modelId} · ${formatModelParamsSummary(run.params)} · 原始输出`,
                                 rawResponse: run.rawResponse,
                                 rendered: lastRenderedPrompt,
                               });
@@ -1015,7 +1098,7 @@ export function Stage2Panel({
 
               {activePreviewRun && (
                 <CarCardPreview
-                  modelLabel={`${activePreviewRun.providerId}:${activePreviewRun.modelId}`}
+                  modelLabel={`${activePreviewRun.providerId}:${activePreviewRun.modelId} · ${formatModelParamsSummary(activePreviewRun.params)}`}
                   scene={inputs.stage1Result.recommended_scene}
                   domain={inputs.stage1Result.recommended_domain}
                   output={activePreviewRun.result}

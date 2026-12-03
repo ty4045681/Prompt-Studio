@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import { formatModelParamsSummary, sanitizeModelParams } from "@/lib/model-params";
 import { resolveTokenBreakdown } from "@/lib/token-usage";
 import { AppError } from "@/shared/errors";
 import {
@@ -13,6 +14,7 @@ import type {
   ComparisonGroup,
   ExperimentRun,
   LifecycleStatus,
+  ModelCallParams,
   PromptBundle,
   ProviderId,
   RenderedPrompt,
@@ -27,7 +29,7 @@ import type {
 export interface SaveRunItemInput {
   providerId: ProviderId;
   modelId: string;
-  temperature: number;
+  params: ModelCallParams;
   stage1Model: string;
   stage2Output: Stage2Output;
   renderedPrompt: RenderedPrompt;
@@ -107,7 +109,7 @@ interface RawRunRow {
   created_by: string;
   provider_id: ProviderId;
   model_id: string;
-  temperature: number;
+  params_json: string;
   stage1_model: string;
   stage2_output_json: string;
   rendered_prompt_json: string;
@@ -115,6 +117,14 @@ interface RawRunRow {
   latency_ms: number;
   usage_json: string | null;
   created_at: string;
+}
+
+function parseRunParamsJson(raw: string): ModelCallParams {
+  try {
+    return sanitizeModelParams(JSON.parse(raw) as Partial<ModelCallParams>);
+  } catch {
+    return {};
+  }
 }
 
 export class SqliteExperimentRepository implements ExperimentRepository {
@@ -149,7 +159,7 @@ export class SqliteExperimentRepository implements ExperimentRepository {
       createdBy: row.created_by,
       providerId: row.provider_id,
       modelId: row.model_id,
-      temperature: row.temperature,
+      params: parseRunParamsJson(row.params_json),
       stage1Model: row.stage1_model,
       stage2Output: JSON.parse(row.stage2_output_json) as Stage2Output,
       renderedPrompt: JSON.parse(row.rendered_prompt_json) as RenderedPrompt,
@@ -354,7 +364,7 @@ export class SqliteExperimentRepository implements ExperimentRepository {
       const insertRun = this.db.prepare(
         `INSERT INTO experiment_runs (
           id, group_id, group_hash, tenant_id, created_by, provider_id, model_id,
-          temperature, stage1_model, stage2_output_json, rendered_prompt_json,
+          params_json, stage1_model, stage2_output_json, rendered_prompt_json,
           raw_response, latency_ms, usage_json, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
@@ -368,7 +378,7 @@ export class SqliteExperimentRepository implements ExperimentRepository {
           creatorLabel,
           item.providerId,
           item.modelId,
-          item.temperature,
+          JSON.stringify(sanitizeModelParams(item.params)),
           item.stage1Model,
           JSON.stringify(item.stage2Output),
           JSON.stringify(item.renderedPrompt),
@@ -513,6 +523,7 @@ export function formatComparisonCsv(group: ComparisonGroup): string {
     "对比组名称",
     "渠道",
     "Stage 2 模型",
+    "调用参数",
     "Stage 1 模型",
     "推荐场景",
     "推荐的决策域",
@@ -540,6 +551,7 @@ export function formatComparisonCsv(group: ComparisonGroup): string {
       group.title,
       run.providerId,
       run.modelId,
+      formatModelParamsSummary(run.params),
       run.stage1Model,
       group.stage1Output.recommended_scene,
       group.stage1Output.recommended_domain,
@@ -572,7 +584,7 @@ export function formatComparisonCsv(group: ComparisonGroup): string {
 
 export function buildPromptBundle(group: ComparisonGroup): PromptBundle {
   return {
-    bundleVersion: "1.0",
+    bundleVersion: "2.0",
     groupHash: group.inputHash,
     title: group.title,
     lifecycleStatus: group.lifecycleStatus,
@@ -588,7 +600,7 @@ export function buildPromptBundle(group: ComparisonGroup): PromptBundle {
       id: r.id,
       providerId: r.providerId,
       modelId: r.modelId,
-      temperature: r.temperature,
+      params: sanitizeModelParams(r.params),
       stage1Model: r.stage1Model,
       stage2Output: r.stage2Output,
       latencyMs: r.latencyMs,

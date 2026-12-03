@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { DEFAULT_TEMPERATURE } from "@/lib/constants";
 import { apiError, handleRouteError, parseJsonBody } from "@/lib/server/api-response";
 import { runStage2Batch } from "@/lib/server/llm-gateway";
 import {
@@ -26,22 +25,16 @@ export async function POST(request: Request) {
       );
     }
 
-    const {
-      inputs,
-      targets,
-      temperature = DEFAULT_TEMPERATURE,
-      userCredentials,
-    } = parsedReq.data;
+    const { inputs, slots, userCredentials } = parsedReq.data;
 
     const effectiveCreds = resolveEffectiveUserCredentials(
       ctx.userId,
       userCredentials,
-      targets.map((t) => t.providerId),
+      Array.from(new Set(slots.map((s) => s.providerId))),
     );
     const batch = await runStage2Batch({
       inputs,
-      targets,
-      temperature,
+      slots,
       userCredentials: effectiveCreds,
     });
 

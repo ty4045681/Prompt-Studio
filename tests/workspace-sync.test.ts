@@ -51,15 +51,17 @@ describe("workspace-sync and app-container", () => {
         expectedRevision: 1,
         state: {
           ...boot.workspaceState,
-          stage1Temp: 0.7,
+          stage1Params: { temperature: 0.7 },
         },
         branchRuntimeState: {
           ...boot.branchView.runtimeState,
           stage2Runs: [
             {
               ok: true,
+              slotId: "slot_ws_1",
               providerId: "openai",
               modelId: "gpt-4.1",
+              params: { temperature: 0.2 },
               result: {
                 thinking_process: "t",
                 selected_tool: "tool",
@@ -78,7 +80,7 @@ describe("workspace-sync and app-container", () => {
         },
       });
       expect(saved.workspaceState.revision).toBe(2);
-      expect(saved.workspaceState.stage1Temp).toBe(0.7);
+      expect(saved.workspaceState.stage1Params).toEqual({ temperature: 0.7 });
       const cachedRun = saved.branchView.runtimeState.stage2Runs[0];
       expect(cachedRun.ok).toBe(true);
       if (cachedRun.ok) {
@@ -267,7 +269,7 @@ describe("workspace-sync and app-container", () => {
             {
               providerId: "openai",
               modelId: "gpt-4.1",
-              temperature: 0.2,
+              params: { temperature: 0.2 },
               stage1Model: "openai:gpt-4.1",
               stage2Output: s2Out,
               renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
@@ -300,7 +302,7 @@ describe("workspace-sync and app-container", () => {
             {
               providerId: "deepseek",
               modelId: "deepseek-chat",
-              temperature: 0.2,
+              params: { temperature: 0.2 },
               stage1Model: "deepseek:deepseek-chat",
               stage2Output: s2Out,
               renderedPrompt: { system: "s", user: "u", usedVariables: [], appendedVariables: [] },
@@ -455,8 +457,10 @@ describe("workspace-sync and app-container", () => {
           stage2Runs: [
             {
               ok: false,
+              slotId: "slot_ws_fail_1",
               providerId: "openai",
               modelId: "gpt-4.1",
+              params: { temperature: 0.2 },
               errorCode: "BAD_JSON",
               message: "err",
               rawContent: hugeRaw,
@@ -517,12 +521,12 @@ describe("workspace-sync and app-container", () => {
         activeBranch: initialBoot.workspaceState.activeBranch,
         revision: initialBoot.workspaceState.revision,
         stage1Target: null,
-        stage1Temp: 0.3,
+        stage1Params: { temperature: 0.3 },
         stage1Collapsed: false,
         stage2ParallelMode: false,
         stage2SingleTarget: null,
-        stage2MultiTargets: [],
-        stage2Temp: 0.3,
+        stage2ParallelSlots: [],
+        stage2SingleParams: { temperature: 0.3 },
         stage2Collapsed: false,
         comparisonUi: { selectedGroupId: null, scope: "mine", viewMode: "table" },
         uiPreferences: { theme: "dark", fontSize: "lg" },
@@ -628,6 +632,106 @@ describe("workspace-sync and app-container", () => {
         version: 1,
         status: "pending",
         updatedAt: null,
+      });
+    } finally {
+      container.close();
+    }
+  });
+
+  it("sanitizes workspace params/slots and strips legacy temperature keys on write", () => {
+    const container = createAppContainer({
+      dbPath,
+      defaultSkillsDir: skillsDir,
+      appSecretKey: "test-master-secret-key-123456",
+      enableIdleSweepTimer: false,
+    });
+
+    try {
+      const login = container.identity.login({
+        username: "SanitizeTester",
+        onUserProvisionInTx: (ctx) => container.provisionUserInTx(ctx),
+      });
+      const boot = container.workspace.getBootstrapPayload(login.user.id);
+
+      const dirtyPayload = {
+        ...boot.workspaceState,
+        stage1Temp: 0.9,
+        stage2Temp: 0.4,
+        stage2MultiTargets: [{ providerId: "openai", modelId: "gpt-4.1" }],
+        stage1Params: {
+          temperature: 99,
+          topP: 0.85,
+          maxTokens: 1.5,
+          reasoningEffort: "high",
+        },
+        stage2SingleParams: {},
+        stage2ParallelSlots: [
+          {
+            slotId: "s1",
+            providerId: "openai",
+            modelId: "gpt-4.1",
+            params: { temperature: 0.3, seed: -5 },
+          },
+          {
+            slotId: "s1", // duplicate slotId dropped
+            providerId: "openai",
+            modelId: "gpt-4.1-mini",
+            params: {},
+          },
+          {
+            slotId: "s2",
+            providerId: "deepseek",
+            modelId: "deepseek-chat",
+            params: {},
+          },
+          {
+            slotId: "s3",
+            providerId: "qwen",
+            modelId: "qwen-max",
+            params: { maxTokens: 2048 },
+          },
+          {
+            slotId: "s4",
+            providerId: "doubao",
+            modelId: "doubao-pro",
+            params: {},
+          },
+          {
+            slotId: "s5", // exceeds cap of 4
+            providerId: "gemini",
+            modelId: "gemini-2.5-pro",
+            params: {},
+          },
+        ],
+      };
+
+      const saved = container.workspace.saveWorkspaceState({
+        userId: login.user.id,
+        sessionId: login.session.id,
+        expectedRevision: boot.workspaceState.revision,
+        state: dirtyPayload as never,
+      });
+
+      const serialized = JSON.stringify(saved.workspaceState);
+      expect(serialized).not.toContain("stage1Temp");
+      expect(serialized).not.toContain("stage2Temp");
+      expect(serialized).not.toContain("stage2MultiTargets");
+
+      expect(saved.workspaceState.stage1Params).toEqual({
+        topP: 0.85,
+        reasoningEffort: "high",
+      });
+      // Explicit empty object {} is preserved rather than reverted to default T=0.2
+      expect(saved.workspaceState.stage2SingleParams).toEqual({});
+      expect(saved.workspaceState.stage2ParallelSlots).toHaveLength(4);
+      expect(saved.workspaceState.stage2ParallelSlots.map((s) => s.slotId)).toEqual([
+        "s1",
+        "s2",
+        "s3",
+        "s4",
+      ]);
+      expect(saved.workspaceState.stage2ParallelSlots[0].params).toEqual({
+        temperature: 0.3,
       });
     } finally {
       container.close();

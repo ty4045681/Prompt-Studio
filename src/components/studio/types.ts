@@ -1,5 +1,6 @@
-import { STAGE2_MAX_PARALLEL_MODELS } from "@/lib/constants";
+import { BULK_ADD_REMOTE_CAP, STAGE2_MAX_PARALLEL_MODELS } from "@/lib/constants";
 import type {
+  ModelCallParams,
   ModelTarget,
   ProviderId,
   ProviderPublicInfo,
@@ -80,26 +81,123 @@ export interface RemoteModelsState {
 
 export type RemoteModelsMap = Partial<Record<ProviderId, RemoteModelsState>>;
 
+function dedupeTrimmedModels(models: string[]): string[] {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const m of models) {
+    const trimmed = m.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      unique.push(trimmed);
+    }
+  }
+  return unique;
+}
+
 export function getProviderModels(
   provider: ProviderPublicInfo,
   overrides: ProviderUserOverridesMap,
-  remoteModels?: RemoteModelsMap,
 ): string[] {
-  const custom = overrides[provider.id]?.customModels ?? [];
-  const remote = remoteModels?.[provider.id]?.models ?? [];
-  const merged: string[] = [];
-  const seen = new Set<string>();
+  return dedupeTrimmedModels(overrides[provider.id]?.customModels ?? []);
+}
 
-  for (const list of [custom, remote]) {
-    for (const m of list) {
-      const trimmed = m.trim();
-      if (trimmed && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        merged.push(trimmed);
-      }
+export function listAvailableWhitelistTargets(
+  providers: ProviderPublicInfo[],
+  overrides: ProviderUserOverridesMap,
+): ModelTarget[] {
+  const ordered = [
+    ...providers.filter((p) => isProviderReady(p, overrides)),
+    ...providers.filter((p) => !isProviderReady(p, overrides)),
+  ];
+  const targets: ModelTarget[] = [];
+  for (const p of ordered) {
+    for (const modelId of getProviderModels(p, overrides)) {
+      targets.push({ providerId: p.id, modelId });
     }
   }
-  return merged;
+  return targets;
+}
+
+export function evaluateBulkAddRemoteModels(
+  filteredRemote: string[],
+  currentCustomModels: string[],
+  cap = BULK_ADD_REMOTE_CAP,
+): { allowed: boolean; addable: string[]; disabledReason?: string } {
+  const uniqueFiltered = dedupeTrimmedModels(filteredRemote);
+  if (uniqueFiltered.length === 0) {
+    return {
+      allowed: false,
+      addable: [],
+      disabledReason: "当前筛选无可用模型",
+    };
+  }
+  if (uniqueFiltered.length > cap) {
+    return {
+      allowed: false,
+      addable: [],
+      disabledReason: `请先输入关键词将结果缩小至 ${cap} 个以内再批量添加`,
+    };
+  }
+  const existing = new Set(
+    currentCustomModels.map((m) => m.trim()).filter(Boolean),
+  );
+  const addable = uniqueFiltered.filter((m) => !existing.has(m));
+  if (addable.length === 0) {
+    return {
+      allowed: false,
+      addable: [],
+      disabledReason: "当前筛选结果均已添加",
+    };
+  }
+  return { allowed: true, addable };
+}
+
+export function mergeBulkAddRemoteModels(
+  currentCustomModels: string[],
+  filteredRemote: string[],
+  cap = BULK_ADD_REMOTE_CAP,
+): string[] {
+  const evaluation = evaluateBulkAddRemoteModels(
+    filteredRemote,
+    currentCustomModels,
+    cap,
+  );
+  if (!evaluation.allowed) {
+    return currentCustomModels;
+  }
+  return [...currentCustomModels, ...evaluation.addable];
+}
+
+export type ProviderDraftSyncMode = "open" | "external" | "none";
+
+export interface ProviderDraftSyncArgs {
+  open: boolean;
+  wasOpen: boolean;
+  overridesChanged: boolean;
+  isDirty: boolean;
+  inFlightPersists: number;
+}
+
+/**
+ * Determine whether `ProviderConfigSheet` should re-sync its local draft from `overrides`.
+ */
+export function shouldSyncProviderDraftFromOverrides({
+  open,
+  wasOpen,
+  overridesChanged,
+  isDirty,
+  inFlightPersists,
+}: ProviderDraftSyncArgs): ProviderDraftSyncMode {
+  if (!open) {
+    return "none";
+  }
+  if (!wasOpen) {
+    return "open";
+  }
+  if (overridesChanged && !isDirty && inFlightPersists === 0) {
+    return "external";
+  }
+  return "none";
 }
 
 export function encodeModelTarget(target: ModelTarget): string {
@@ -122,6 +220,7 @@ export function clampParallelTargets(targets: ModelTarget[]): ModelTarget[] {
 export interface Stage1RunView {
   providerId: ProviderId;
   modelId: string;
+  params: ModelCallParams;
   result: Stage1Output;
   renderedPrompt: RenderedPrompt;
   rawResponse: string;
@@ -131,8 +230,10 @@ export interface Stage1RunView {
 
 export interface Stage2RunSuccessView {
   ok: true;
+  slotId: string;
   providerId: ProviderId;
   modelId: string;
+  params: ModelCallParams;
   result: Stage2Output;
   rawResponse: string;
   latencyMs: number;
@@ -141,8 +242,10 @@ export interface Stage2RunSuccessView {
 
 export interface Stage2RunFailureView {
   ok: false;
+  slotId: string;
   providerId: ProviderId;
   modelId: string;
+  params: ModelCallParams;
   errorCode: string;
   message: string;
   detail?: string;

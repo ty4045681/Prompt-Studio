@@ -1,5 +1,6 @@
 import { AppError } from "@/shared/errors";
 import type {
+  ModelCallParams,
   RenderedPrompt,
   Stage1Output,
   Stage2Inputs,
@@ -45,6 +46,7 @@ export const SNAPSHOT_FIELD_DEFS: readonly SnapshotFieldDef[] = [
 export interface CachedStage1RunView {
   providerId: string;
   modelId: string;
+  params: ModelCallParams;
   result: Stage1Output;
   renderedPrompt: RenderedPrompt;
   rawResponse: string;
@@ -55,8 +57,10 @@ export interface CachedStage1RunView {
 export type CachedStage2RunView =
   | {
       ok: true;
+      slotId: string;
       providerId: string;
       modelId: string;
+      params: ModelCallParams;
       result: Stage2Output;
       rawResponse: string;
       latencyMs: number;
@@ -64,8 +68,10 @@ export type CachedStage2RunView =
     }
   | {
       ok: false;
+      slotId: string;
       providerId: string;
       modelId: string;
+      params: ModelCallParams;
       errorCode: string;
       message: string;
       detail?: string;

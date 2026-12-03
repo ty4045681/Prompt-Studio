@@ -28,8 +28,8 @@ import { Stage2Panel } from "@/components/studio/stage2-panel";
 import { TopBar } from "@/components/studio/top-bar";
 import {
   OVERRIDES_STORAGE_KEY,
-  getProviderModels,
   isProviderReady,
+  listAvailableWhitelistTargets,
   loadProviderOverrides,
   type RemoteModelsMap,
   type Stage1RunView,
@@ -41,9 +41,14 @@ import { hasLegacyLocalOverrides } from "@/lib/collab-ui-helpers";
 import {
   ACTIVITY_HEARTBEAT_INTERVAL_MS,
   DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
-  DEFAULT_TEMPERATURE,
   LOGOUT_FLUSH_TIMEOUT_MS,
 } from "@/lib/constants";
+import {
+  DEFAULT_MODEL_PARAMS,
+  generateSlotId,
+  mergeStage2RetryRunsBySlotId,
+  sanitizeModelParams,
+} from "@/lib/model-params";
 import { DEFAULT_STAGE1_INPUTS, DEFAULT_STAGE2_PROMPT } from "@/lib/presets";
 import {
   ONBOARDING_TOUR_VERSION,
@@ -77,6 +82,7 @@ import type {
 } from "@/modules/workspace-sync/domain/models";
 import type {
   ComparisonGroup,
+  ModelCallParams,
   ModelTarget,
   ProviderId,
   ProviderPublicInfo,
@@ -85,6 +91,7 @@ import type {
   SkillMeta,
   Stage1Inputs,
   Stage2Inputs,
+  Stage2RunSlot,
 } from "@/types/studio";
 
 interface AuthUserView {
@@ -194,7 +201,9 @@ export function StudioWorkspace() {
   const [stage1Inputs, setStage1Inputs] =
     React.useState<Stage1Inputs>(DEFAULT_STAGE1_INPUTS);
   const [stage1Target, setStage1Target] = React.useState<ModelTarget | null>(null);
-  const [stage1Temp, setStage1Temp] = React.useState(DEFAULT_TEMPERATURE);
+  const [stage1Params, setStage1Params] = React.useState<ModelCallParams>(() => ({
+    ...DEFAULT_MODEL_PARAMS,
+  }));
   const [stage1Collapsed, setStage1Collapsed] = React.useState(false);
   const [stage1Running, setStage1Running] = React.useState(false);
   const [stage1Elapsed, setStage1Elapsed] = React.useState(0);
@@ -239,8 +248,11 @@ export function StudioWorkspace() {
   const [stage2ParallelMode, setStage2ParallelMode] = React.useState(false);
   const [stage2SingleTarget, setStage2SingleTarget] =
     React.useState<ModelTarget | null>(null);
-  const [stage2MultiTargets, setStage2MultiTargets] = React.useState<ModelTarget[]>([]);
-  const [stage2Temp, setStage2Temp] = React.useState(DEFAULT_TEMPERATURE);
+  const [stage2ParallelSlots, setStage2ParallelSlots] = React.useState<
+    Stage2RunSlot[]
+  >([]);
+  const [stage2SingleParams, setStage2SingleParams] =
+    React.useState<ModelCallParams>(() => ({ ...DEFAULT_MODEL_PARAMS }));
   const [stage2Collapsed, setStage2Collapsed] = React.useState(false);
   const [stage2Running, setStage2Running] = React.useState(false);
   const [stage2Elapsed, setStage2Elapsed] = React.useState(0);
@@ -280,6 +292,10 @@ export function StudioWorkspace() {
   const pendingTourBackfillRef = React.useRef<OnboardingTourState | null>(null);
 
   const applyingHydrationRef = React.useRef(false);
+  const stage2ParallelModeRef = React.useRef(stage2ParallelMode);
+  stage2ParallelModeRef.current = stage2ParallelMode;
+  const stage2SingleTargetRef = React.useRef(stage2SingleTarget);
+  stage2SingleTargetRef.current = stage2SingleTarget;
   const overridesRef = React.useRef(overrides);
   overridesRef.current = overrides;
   const authUserRef = React.useRef(authUser);
@@ -338,7 +354,7 @@ export function StudioWorkspace() {
     setConflictError(null);
     setStage1Inputs(DEFAULT_STAGE1_INPUTS);
     setStage1Target(null);
-    setStage1Temp(DEFAULT_TEMPERATURE);
+    setStage1Params({ ...DEFAULT_MODEL_PARAMS });
     setStage1Collapsed(false);
     setStage1Result(null);
     setStage1Error(null);
@@ -354,8 +370,8 @@ export function StudioWorkspace() {
     setSkillMatchStatus("missing");
     setStage2ParallelMode(false);
     setStage2SingleTarget(null);
-    setStage2MultiTargets([]);
-    setStage2Temp(DEFAULT_TEMPERATURE);
+    setStage2ParallelSlots([]);
+    setStage2SingleParams({ ...DEFAULT_MODEL_PARAMS });
     setStage2Collapsed(false);
     setStage2Runs([]);
     setStage2LastPrompt(null);
@@ -646,15 +662,28 @@ export function StudioWorkspace() {
 
       const rt = bv.runtimeState;
       setStage1Target(ws.stage1Target);
-      setStage1Temp(ws.stage1Temp);
+      setStage1Params(sanitizeModelParams(ws.stage1Params));
       setStage1Collapsed(Boolean(ws.stage1Collapsed));
-      setStage1Result((rt.stage1Result as Stage1RunView | null) ?? null);
+      setStage1Result(
+        rt.stage1Result
+          ? {
+              ...(rt.stage1Result as Stage1RunView),
+              params: sanitizeModelParams((rt.stage1Result as Stage1RunView).params),
+            }
+          : null,
+      );
       setStage1Error(rt.stage1Error ?? null);
 
       setStage2ParallelMode(ws.stage2ParallelMode);
       setStage2SingleTarget(ws.stage2SingleTarget);
-      setStage2MultiTargets(ws.stage2MultiTargets);
-      setStage2Temp(ws.stage2Temp);
+      setStage2ParallelSlots(
+        (ws.stage2ParallelSlots ?? []).map((slot) => ({
+          ...slot,
+          slotId: slot.slotId || generateSlotId(),
+          params: sanitizeModelParams(slot.params),
+        })),
+      );
+      setStage2SingleParams(sanitizeModelParams(ws.stage2SingleParams));
       setStage2Collapsed(Boolean(ws.stage2Collapsed));
 
       setStage2Locked(rt.stage2Locked);
@@ -667,7 +696,13 @@ export function StudioWorkspace() {
       setSyncFence(rt.syncFence);
       setSyncSnapshot(rt.syncSnapshot);
       setSkillMatchStatus(rt.skillMatchStatus);
-      setStage2Runs((rt.stage2Runs as Stage2RunItemView[]) ?? []);
+      setStage2Runs(
+        ((rt.stage2Runs as Stage2RunItemView[]) ?? []).map((r, idx) => ({
+          ...r,
+          slotId: r.slotId || `cached_${idx}`,
+          params: sanitizeModelParams(r.params),
+        })),
+      );
       setStage2LastPrompt(rt.stage2LastPrompt ?? null);
       setJustSavedGroup(rt.justSavedGroup);
 
@@ -798,12 +833,12 @@ export function StudioWorkspace() {
       activeBranch,
       revision: outboxRef.current?.getStatus().revision ?? 1,
       stage1Target,
-      stage1Temp,
+      stage1Params,
       stage1Collapsed,
       stage2ParallelMode,
       stage2SingleTarget,
-      stage2MultiTargets,
-      stage2Temp,
+      stage2ParallelSlots,
+      stage2SingleParams,
       stage2Collapsed,
       comparisonUi: {
         selectedGroupId,
@@ -872,19 +907,19 @@ export function StudioWorkspace() {
     stage1Collapsed,
     stage1Error,
     stage1Inputs,
+    stage1Params,
     stage1Result,
     stage1Target,
-    stage1Temp,
     stage2Collapsed,
     stage2Inputs,
     stage2LastPrompt,
     stage2Locked,
     stage2LockedInputs,
-    stage2MultiTargets,
     stage2ParallelMode,
+    stage2ParallelSlots,
     stage2Runs,
+    stage2SingleParams,
     stage2SingleTarget,
-    stage2Temp,
     syncFence,
     syncSnapshot,
     theme,
@@ -907,14 +942,14 @@ export function StudioWorkspace() {
     void outboxRef.current?.flushNow(buildCurrentSyncPayload());
   }, [
     stage1Target,
-    stage1Temp,
+    stage1Params,
     stage1Collapsed,
     stage1Result,
     stage1Error,
     stage2ParallelMode,
     stage2SingleTarget,
-    stage2MultiTargets,
-    stage2Temp,
+    stage2ParallelSlots,
+    stage2SingleParams,
     stage2Collapsed,
     stage2Locked,
     syncFence,
@@ -1293,31 +1328,23 @@ export function StudioWorkspace() {
     };
   }, [authUserId, evictionState.open]);
 
-  // Auto-select & reconcile models across providers (preserve saved selection on transient fetch error)
+  // Auto-select & reconcile models strictly against provider customModels whitelist
   React.useEffect(() => {
     if (providers.length === 0) return;
 
-    const orderedProviders = [
-      ...providers.filter((p) => isProviderReady(p, overrides)),
-      ...providers.filter((p) => !isProviderReady(p, overrides)),
-    ];
-
-    const availableTargets: ModelTarget[] = [];
+    const availableTargets = listAvailableWhitelistTargets(providers, overrides);
     const modelsByProvider = new Map<ProviderId, Set<string>>();
-    for (const p of orderedProviders) {
-      const models = getProviderModels(p, overrides, remoteModels);
-      modelsByProvider.set(p.id, new Set(models));
-      for (const modelId of models) {
-        availableTargets.push({ providerId: p.id, modelId });
+    for (const target of availableTargets) {
+      let set = modelsByProvider.get(target.providerId);
+      if (!set) {
+        set = new Set<string>();
+        modelsByProvider.set(target.providerId, set);
       }
+      set.add(target.modelId);
     }
 
     const isTargetAvailable = (target: ModelTarget | null): boolean => {
       if (!target) return false;
-      const remote = remoteModels[target.providerId];
-      if (!remote || remote.loading || Boolean(remote.error) || remote.fetchedAt === null) {
-        return true;
-      }
       return Boolean(modelsByProvider.get(target.providerId)?.has(target.modelId));
     };
 
@@ -1331,24 +1358,34 @@ export function StudioWorkspace() {
       return availableTargets[0] ?? null;
     });
 
-    setStage2MultiTargets((prev) => {
-      const retained = prev.filter((t) => isTargetAvailable(t));
+    setStage2ParallelSlots((prev) => {
+      const retained = prev.filter((slot) =>
+        isTargetAvailable({ providerId: slot.providerId, modelId: slot.modelId }),
+      );
       if (retained.length > 0) {
-        if (retained.length === prev.length) return prev;
-        return retained;
+        return retained.length === prev.length ? prev : retained;
       }
-      const next = availableTargets.slice(0, 2);
-      if (
-        next.length === prev.length &&
-        next.every(
-          (t, i) => t.providerId === prev[i]?.providerId && t.modelId === prev[i]?.modelId,
-        )
-      ) {
+      const fallback = availableTargets[0];
+      if (!fallback) {
+        return prev.length === 0 ? prev : [];
+      }
+      if (prev.length === 0 && !stage2ParallelModeRef.current) {
         return prev;
       }
-      return next;
+      const seedTarget =
+        stage2SingleTargetRef.current && isTargetAvailable(stage2SingleTargetRef.current)
+          ? stage2SingleTargetRef.current
+          : fallback;
+      return [
+        {
+          slotId: generateSlotId(),
+          providerId: seedTarget.providerId,
+          modelId: seedTarget.modelId,
+          params: { ...DEFAULT_MODEL_PARAMS },
+        },
+      ];
     });
-  }, [providers, overrides, remoteModels]);
+  }, [providers, overrides, stage2ParallelMode]);
 
   // Inference elapsed timers
   React.useEffect(() => {
@@ -1660,6 +1697,7 @@ export function StudioWorkspace() {
 
   const handleRunStage1 = async () => {
     if (!stage1Target) return;
+    const submittedParams = sanitizeModelParams(stage1Params);
     const runSeq = ++stage1RunSeqRef.current;
     const runBranch = activeBranchRef.current;
     const runUserId = authUserRef.current?.id;
@@ -1674,7 +1712,7 @@ export function StudioWorkspace() {
         body: JSON.stringify({
           inputs: stage1Inputs,
           target: stage1Target,
-          temperature: stage1Temp,
+          params: submittedParams,
         }),
       });
       const data = await res.json();
@@ -1702,6 +1740,7 @@ export function StudioWorkspace() {
       const runView: Stage1RunView = {
         providerId: data.providerId,
         modelId: data.modelId,
+        params: sanitizeModelParams(data.params ?? submittedParams),
         result: data.result,
         renderedPrompt: data.renderedPrompt,
         rawResponse: data.rawResponse,
@@ -1740,10 +1779,15 @@ export function StudioWorkspace() {
     }
   };
 
-  const executeStage2Targets = async (
-    targets: ModelTarget[],
+  const executeStage2Slots = async (
+    slots: Stage2RunSlot[],
     mergeWithExisting: boolean,
   ) => {
+    if (slots.length === 0) return;
+    const normalizedSlots = slots.map((slot) => ({
+      ...slot,
+      params: sanitizeModelParams(slot.params),
+    }));
     const runSeq = ++stage2RunSeqRef.current;
     const runBranch = activeBranchRef.current;
     const runUserId = authUserRef.current?.id;
@@ -1751,14 +1795,21 @@ export function StudioWorkspace() {
     setStage2Elapsed(0);
     setJustSavedGroup(false);
 
+    const applyRuns = (nextRuns: Stage2RunItemView[]) => {
+      if (mergeWithExisting) {
+        setStage2Runs((prev) => mergeStage2RetryRunsBySlotId(prev, nextRuns));
+      } else {
+        setStage2Runs(nextRuns);
+      }
+    };
+
     try {
       const res = await fetch("/api/run/stage2", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           inputs: stage2Inputs,
-          targets,
-          temperature: stage2Temp,
+          slots: normalizedSlots,
         }),
       });
       const data = await res.json();
@@ -1774,36 +1825,48 @@ export function StudioWorkspace() {
         return;
       }
       if (!data.ok) {
-        setStage2Runs([
-          {
+        applyRuns(
+          normalizedSlots.map((slot) => ({
             ok: false,
-            providerId: targets[0].providerId,
-            modelId: targets[0].modelId,
+            slotId: slot.slotId,
+            providerId: slot.providerId,
+            modelId: slot.modelId,
+            params: slot.params,
             errorCode: data.errorCode ?? "ERROR",
             message: data.message ?? "Stage 2 执行失败",
             detail: data.detail,
             latencyMs: 0,
-          },
-        ]);
+          })),
+        );
         return;
       }
 
       setStage2LastPrompt(data.renderedPrompt);
-      const nextRuns = data.runs as Stage2RunItemView[];
-
-      if (mergeWithExisting) {
-        setStage2Runs((prev) => {
-          const replacedKeys = new Set(
-            nextRuns.map((r) => `${r.providerId}:${r.modelId}`),
-          );
-          const kept = prev.filter(
-            (r) => !replacedKeys.has(`${r.providerId}:${r.modelId}`),
-          );
-          return [...kept, ...nextRuns];
-        });
-      } else {
-        setStage2Runs(nextRuns);
+      const nextRuns = (data.runs as Stage2RunItemView[]).map((r) => ({
+        ...r,
+        params: sanitizeModelParams(r.params),
+      }));
+      applyRuns(nextRuns);
+    } catch (err) {
+      if (
+        runSeq !== stage2RunSeqRef.current ||
+        activeBranchRef.current !== runBranch ||
+        authUserRef.current?.id !== runUserId
+      ) {
+        return;
       }
+      applyRuns(
+        normalizedSlots.map((slot) => ({
+          ok: false,
+          slotId: slot.slotId,
+          providerId: slot.providerId,
+          modelId: slot.modelId,
+          params: slot.params,
+          errorCode: "NETWORK_ERROR",
+          message: err instanceof Error ? err.message : "请求失败",
+          latencyMs: 0,
+        })),
+      );
     } finally {
       if (runSeq === stage2RunSeqRef.current) {
         setStage2Running(false);
@@ -1811,18 +1874,52 @@ export function StudioWorkspace() {
     }
   };
 
+  const handleChangeStage2ParallelMode = React.useCallback(
+    (nextParallel: boolean) => {
+      setStage2ParallelMode(nextParallel);
+      if (nextParallel && stage2ParallelSlots.length === 0) {
+        const availableTargets = listAvailableWhitelistTargets(providers, overrides);
+        const seedTarget = stage2SingleTarget ?? availableTargets[0] ?? null;
+        if (seedTarget) {
+          setStage2ParallelSlots([
+            {
+              slotId: generateSlotId(),
+              providerId: seedTarget.providerId,
+              modelId: seedTarget.modelId,
+              params: sanitizeModelParams(stage2SingleParams),
+            },
+          ]);
+        }
+      }
+    },
+    [
+      overrides,
+      providers,
+      stage2ParallelSlots.length,
+      stage2SingleParams,
+      stage2SingleTarget,
+    ],
+  );
+
   const handleRunStage2 = async () => {
-    const targets = stage2ParallelMode
-      ? stage2MultiTargets
+    const slots: Stage2RunSlot[] = stage2ParallelMode
+      ? stage2ParallelSlots
       : stage2SingleTarget
-        ? [stage2SingleTarget]
+        ? [
+            {
+              slotId: "single",
+              providerId: stage2SingleTarget.providerId,
+              modelId: stage2SingleTarget.modelId,
+              params: sanitizeModelParams(stage2SingleParams),
+            },
+          ]
         : [];
-    if (targets.length === 0) return;
-    await executeStage2Targets(targets, false);
+    if (slots.length === 0) return;
+    await executeStage2Slots(slots, false);
   };
 
-  const handleRetrySingleStage2 = async (target: ModelTarget) => {
-    await executeStage2Targets([target], true);
+  const handleRetrySlotStage2 = async (slot: Stage2RunSlot) => {
+    await executeStage2Slots([slot], true);
   };
 
   const handleSaveComparison = async () => {
@@ -1848,7 +1945,7 @@ export function StudioWorkspace() {
           runs: okRuns.map((r) => ({
             providerId: r.providerId,
             modelId: r.modelId,
-            temperature: stage2Temp,
+            params: sanitizeModelParams(r.params),
             stage1Model: stage1ModelLabel,
             stage2Output: r.result,
             renderedPrompt: rendered,
@@ -2343,11 +2440,10 @@ export function StudioWorkspace() {
           readOnly={isMainBranch}
           providers={providers}
           overrides={overrides}
-          remoteModels={remoteModels}
           target={stage1Target}
           onChangeTarget={setStage1Target}
-          temperature={stage1Temp}
-          onChangeTemperature={setStage1Temp}
+          params={stage1Params}
+          onChangeParams={setStage1Params}
           running={stage1Running}
           elapsedMs={stage1Elapsed}
           collapsed={stage1Collapsed}
@@ -2399,15 +2495,14 @@ export function StudioWorkspace() {
           }}
           providers={providers}
           overrides={overrides}
-          remoteModels={remoteModels}
           parallelMode={stage2ParallelMode}
-          onChangeParallelMode={setStage2ParallelMode}
+          onChangeParallelMode={handleChangeStage2ParallelMode}
           singleTarget={stage2SingleTarget}
           onChangeSingleTarget={setStage2SingleTarget}
-          multiTargets={stage2MultiTargets}
-          onChangeMultiTargets={setStage2MultiTargets}
-          temperature={stage2Temp}
-          onChangeTemperature={setStage2Temp}
+          singleParams={stage2SingleParams}
+          onChangeSingleParams={setStage2SingleParams}
+          parallelSlots={stage2ParallelSlots}
+          onChangeParallelSlots={setStage2ParallelSlots}
           running={stage2Running}
           elapsedMs={stage2Elapsed}
           collapsed={stage2Collapsed}
@@ -2417,7 +2512,7 @@ export function StudioWorkspace() {
           savingComparison={savingComparison}
           justSavedGroup={justSavedGroup}
           onRun={() => void handleRunStage2()}
-          onRetrySingle={(target) => void handleRetrySingleStage2(target)}
+          onRetrySlot={(slot) => void handleRetrySlotStage2(slot)}
           onSaveComparison={() => void handleSaveComparison()}
           onOpenProviders={() => setProvidersSheetOpen(true)}
         />

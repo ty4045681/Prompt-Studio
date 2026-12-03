@@ -32,7 +32,21 @@ describe("markdown-formatter", () => {
     expect(codeUnwrap.nextDoc).toBe("use foo now");
   });
 
-  it("toggles line-level formatting (h2, h3, quote, ul, ol) across single and multiple lines", () => {
+  it("toggles line-level formatting (h1, h2, h3, quote, ul, ol) across single and multiple lines", () => {
+    const h1 = applyResult("文档标题", 0, 0, "h1");
+    expect(h1.nextDoc).toBe("# 文档标题");
+    const h1Off = applyResult(h1.nextDoc, 2, 2, "h1");
+    expect(h1Off.nextDoc).toBe("文档标题");
+
+    const h2ToH1 = applyResult("## 二级", 0, 0, "h1");
+    expect(h2ToH1.nextDoc).toBe("# 二级");
+
+    const h1ToH2 = applyResult("# 一级", 0, 0, "h2");
+    expect(h1ToH2.nextDoc).toBe("## 一级");
+
+    const h1Multi = applyResult("第一行\n第二行", 0, 7, "h1");
+    expect(h1Multi.nextDoc).toBe("# 第一行\n# 第二行");
+
     const h2 = applyResult("背景说明", 0, 0, "h2");
     expect(h2.nextDoc).toBe("## 背景说明");
     const h2Off = applyResult(h2.nextDoc, 3, 3, "h2");

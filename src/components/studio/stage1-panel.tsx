@@ -10,22 +10,19 @@ import {
   FileCode2,
   Loader2,
   Play,
-  SlidersHorizontal,
 } from "lucide-react";
 import { CodeEditor } from "@/components/editor/code-editor";
 import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
+import { ModelParamsPopover } from "@/components/studio/model-params-popover";
 import { SingleModelSelect } from "@/components/studio/model-selector";
 import { PromptEditorCard } from "@/components/studio/prompt-editor-card";
 import { PromptPreviewDialog } from "@/components/studio/prompt-preview-dialog";
 import { RawResponseDialog } from "@/components/studio/raw-response-dialog";
 import { TokenUsageDisplay } from "@/components/studio/token-usage-badge";
-import type { RemoteModelsMap, Stage1RunView } from "@/components/studio/types";
+import type { Stage1RunView } from "@/components/studio/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -37,8 +34,10 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { STAGE1_VARIABLES } from "@/lib/constants";
+import { formatModelParamsSummary } from "@/lib/model-params";
 import { detectStage1VariableUsage, renderStage1Prompt } from "@/lib/prompt-engine";
 import type {
+  ModelCallParams,
   ModelTarget,
   ProviderPublicInfo,
   ProviderUserOverridesMap,
@@ -51,11 +50,10 @@ interface Stage1PanelProps {
   readOnly?: boolean;
   providers: ProviderPublicInfo[];
   overrides: ProviderUserOverridesMap;
-  remoteModels?: RemoteModelsMap;
   target: ModelTarget | null;
   onChangeTarget: (t: ModelTarget) => void;
-  temperature: number;
-  onChangeTemperature: (t: number) => void;
+  params: ModelCallParams;
+  onChangeParams: (next: ModelCallParams) => void;
   running: boolean;
   elapsedMs: number;
   collapsed?: boolean;
@@ -77,11 +75,10 @@ export function Stage1Panel({
   readOnly = false,
   providers,
   overrides,
-  remoteModels,
   target,
   onChangeTarget,
-  temperature,
-  onChangeTemperature,
+  params,
+  onChangeParams,
   running,
   elapsedMs,
   collapsed: controlledCollapsed,
@@ -139,49 +136,21 @@ export function Stage1Panel({
           <SingleModelSelect
             providers={providers}
             overrides={overrides}
-            remoteModels={remoteModels}
             value={target}
             onChange={onChangeTarget}
             disabled={running}
             ariaLabel="Stage 1 模型选择"
+            onOpenProviders={onOpenProviders}
           />
 
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-9 gap-1 px-2.5 font-mono text-xs tabular-nums"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                T={temperature.toFixed(1)}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-60 space-y-2">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="s1-temp">Temperature</Label>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {temperature.toFixed(2)}
-                </span>
-              </div>
-              <Input
-                id="s1-temp"
-                type="number"
-                min={0}
-                max={1.5}
-                step={0.1}
-                value={temperature}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v)) {
-                    onChangeTemperature(Math.min(1.5, Math.max(0, v)));
-                  }
-                }}
-                className="h-8 font-mono text-xs"
-              />
-            </PopoverContent>
-          </Popover>
+          <ModelParamsPopover
+            value={params}
+            onChange={onChangeParams}
+            providerId={target?.providerId}
+            disabled={running}
+            align="end"
+            ariaLabel="Stage 1 模型调用参数"
+          />
 
           <ContextualHelpPopover topicId="stage1-params" align="end" />
 
@@ -259,76 +228,98 @@ export function Stage1Panel({
                   />
                 </div>
 
-                <div className="space-y-2.5 lg:border-l lg:border-border/70 lg:pl-5">
-                  <div className="text-xs font-semibold tracking-wide text-muted-foreground">
-                    上下文与知识输入
+                <div className="lg:relative lg:border-l lg:border-border/70 lg:pl-5">
+                  <div className="flex flex-col space-y-2.5 lg:absolute lg:inset-y-0 lg:right-0 lg:left-5">
+                    <div className="shrink-0 text-xs font-semibold tracking-wide text-muted-foreground">
+                      上下文与知识输入
+                    </div>
+                    <Tabs defaultValue="fence" className="flex min-h-0 flex-1 flex-col">
+                      <TabsList className="h-auto min-h-9 w-full shrink-0 flex-wrap justify-start">
+                        <TabsTrigger value="fence">围栏数据</TabsTrigger>
+                        <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
+                        <TabsTrigger value="kb">官方标准知识库</TabsTrigger>
+                        <TabsTrigger value="domains">决策域候选集</TabsTrigger>
+                      </TabsList>
+
+                      <TabsContent
+                        value="fence"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.fenceData}
+                          onChange={(val) => !readOnly && onChangeInputs({ ...inputs, fenceData: val })}
+                          language="json"
+                          readOnly={readOnly}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 1 围栏数据"
+                          title="Stage 1 围栏数据"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="snapshot"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.dataSnapshot}
+                          onChange={(val) =>
+                            !readOnly && onChangeInputs({ ...inputs, dataSnapshot: val })
+                          }
+                          language="json"
+                          readOnly={readOnly}
+                          minHeight="360px"
+                          maxHeight="460px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="Stage 1 真实数据快照"
+                          title="Stage 1 真实数据快照"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="kb"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.knowledgeBase}
+                          onChange={(val) =>
+                            !readOnly && onChangeInputs({ ...inputs, knowledgeBase: val })
+                          }
+                          language="markdown"
+                          readOnly={readOnly}
+                          minHeight="392px"
+                          maxHeight="490px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="官方标准知识库"
+                          title="官方标准知识库"
+                        />
+                      </TabsContent>
+
+                      <TabsContent
+                        value="domains"
+                        className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                      >
+                        <CodeEditor
+                          value={inputs.candidateDomains}
+                          onChange={(val) =>
+                            !readOnly && onChangeInputs({ ...inputs, candidateDomains: val })
+                          }
+                          language="markdown"
+                          readOnly={readOnly}
+                          minHeight="392px"
+                          maxHeight="490px"
+                          fillHeight
+                          className="flex min-h-0 flex-1 flex-col"
+                          ariaLabel="决策域候选集"
+                          title="决策域候选集"
+                        />
+                      </TabsContent>
+                    </Tabs>
                   </div>
-                  <Tabs defaultValue="fence" className="flex flex-col">
-                    <TabsList className="w-full flex-wrap justify-start">
-                      <TabsTrigger value="fence">围栏数据</TabsTrigger>
-                      <TabsTrigger value="snapshot">真实数据快照</TabsTrigger>
-                      <TabsTrigger value="kb">官方标准知识库</TabsTrigger>
-                      <TabsTrigger value="domains">决策域候选集</TabsTrigger>
-                    </TabsList>
-
-                    <TabsContent value="fence">
-                      <CodeEditor
-                        value={inputs.fenceData}
-                        onChange={(val) => !readOnly && onChangeInputs({ ...inputs, fenceData: val })}
-                        language="json"
-                        readOnly={readOnly}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 1 围栏数据"
-                        title="Stage 1 围栏数据"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="snapshot">
-                      <CodeEditor
-                        value={inputs.dataSnapshot}
-                        onChange={(val) =>
-                          !readOnly && onChangeInputs({ ...inputs, dataSnapshot: val })
-                        }
-                        language="json"
-                        readOnly={readOnly}
-                        minHeight="360px"
-                        maxHeight="460px"
-                        ariaLabel="Stage 1 真实数据快照"
-                        title="Stage 1 真实数据快照"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="kb">
-                      <CodeEditor
-                        value={inputs.knowledgeBase}
-                        onChange={(val) =>
-                          !readOnly && onChangeInputs({ ...inputs, knowledgeBase: val })
-                        }
-                        language="markdown"
-                        readOnly={readOnly}
-                        minHeight="392px"
-                        maxHeight="490px"
-                        ariaLabel="官方标准知识库"
-                        title="官方标准知识库"
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="domains">
-                      <CodeEditor
-                        value={inputs.candidateDomains}
-                        onChange={(val) =>
-                          !readOnly && onChangeInputs({ ...inputs, candidateDomains: val })
-                        }
-                        language="markdown"
-                        readOnly={readOnly}
-                        minHeight="392px"
-                        maxHeight="490px"
-                        ariaLabel="决策域候选集"
-                        title="决策域候选集"
-                      />
-                    </TabsContent>
-                  </Tabs>
                 </div>
               </div>
 
@@ -514,7 +505,11 @@ export function Stage1Panel({
                     <div className="font-semibold text-foreground">
                       {runResult.providerId}:{runResult.modelId}
                     </div>
-                    <div>{runResult.latencyMs} ms</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{runResult.latencyMs} ms</span>
+                      <span>·</span>
+                      <span>{formatModelParamsSummary(runResult.params)}</span>
+                    </div>
                     <TokenUsageDisplay usage={runResult.usage} />
                   </TableCell>
                   <TableCell className="text-right">

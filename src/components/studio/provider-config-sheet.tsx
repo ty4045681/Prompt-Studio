@@ -16,7 +16,13 @@ import {
   X,
 } from "lucide-react";
 import { ContextualHelpPopover } from "@/components/studio/contextual-help-popover";
-import { isProviderReady, type RemoteModelsMap } from "@/components/studio/types";
+import {
+  evaluateBulkAddRemoteModels,
+  isProviderReady,
+  mergeBulkAddRemoteModels,
+  shouldSyncProviderDraftFromOverrides,
+  type RemoteModelsMap,
+} from "@/components/studio/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,6 +35,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { buildProviderSavePayload } from "@/lib/collab-ui-helpers";
+import { BULK_ADD_REMOTE_CAP } from "@/lib/constants";
 import type { ProviderSecretUpdateInput } from "@/modules/workspace-sync/domain/models";
 import { cn } from "@/lib/utils";
 import type {
@@ -83,6 +90,7 @@ export function ProviderConfigSheet({
     Record<string, string>
   >({});
   const [saving, setSaving] = React.useState(false);
+  const [importingLegacy, setImportingLegacy] = React.useState(false);
   const [saveFeedback, setSaveFeedback] = React.useState<{
     type: "success" | "error";
     text: string;
@@ -92,6 +100,8 @@ export function ProviderConfigSheet({
   const dirtyRef = React.useRef(false);
   const draftRef = React.useRef<ProviderUserOverridesMap>(overrides);
   const clearedRef = React.useRef<Partial<Record<ProviderId, boolean>>>({});
+  const lastSyncedOverridesRef = React.useRef<ProviderUserOverridesMap>(overrides);
+  const inFlightPersistsRef = React.useRef(0);
   const persistQueueRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
 
   const setDraftSynced = (
@@ -121,12 +131,25 @@ export function ProviderConfigSheet({
   };
 
   React.useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    const syncMode = shouldSyncProviderDraftFromOverrides({
+      open,
+      wasOpen: wasOpenRef.current,
+      overridesChanged: overrides !== lastSyncedOverridesRef.current,
+      isDirty: dirtyRef.current,
+      inFlightPersists: inFlightPersistsRef.current,
+    });
+    if (syncMode === "open") {
       setDraftSynced(overrides);
       setClearedSynced({});
       setValidationErrors({});
       setSaveFeedback(null);
       dirtyRef.current = false;
+      lastSyncedOverridesRef.current = overrides;
+    } else if (syncMode === "external") {
+      setDraftSynced(overrides);
+      setClearedSynced({});
+      setValidationErrors({});
+      lastSyncedOverridesRef.current = overrides;
     }
     wasOpenRef.current = open;
   }, [open, overrides]);
@@ -149,7 +172,10 @@ export function ProviderConfigSheet({
       if (!res.ok) {
         setSaveFeedback({ type: "error", text: res.message ?? "保存渠道配置失败" });
       } else {
-        dirtyRef.current = false;
+        // Only clear dirtyRef when no newer edits occurred while this save was in flight.
+        if (draftRef.current === nextMap && clearedRef.current === nextCleared) {
+          dirtyRef.current = false;
+        }
         setDraftSynced((prev) => {
           const updated: ProviderUserOverridesMap = { ...prev };
           for (const [pid, submittedCfg] of Object.entries(nextMap)) {
@@ -182,11 +208,28 @@ export function ProviderConfigSheet({
   };
 
   const persistNow = (): Promise<boolean> => {
+    inFlightPersistsRef.current += 1;
     const nextRun = persistQueueRef.current
       .catch(() => false)
-      .then(() => executePersist(draftRef.current, clearedRef.current));
+      .then(() => executePersist(draftRef.current, clearedRef.current))
+      .finally(() => {
+        inFlightPersistsRef.current = Math.max(0, inFlightPersistsRef.current - 1);
+      });
     persistQueueRef.current = nextRun;
     return nextRun;
+  };
+
+  const handleImportLegacy = async () => {
+    if (!onImportLegacyOverrides || importingLegacy) return;
+    setImportingLegacy(true);
+    setSaveFeedback(null);
+    // Allow incoming overrides from import/bootstrap to refresh draftRef cleanly.
+    dirtyRef.current = false;
+    try {
+      await onImportLegacyOverrides();
+    } finally {
+      setImportingLegacy(false);
+    }
   };
 
   const validateProvider = (
@@ -304,6 +347,43 @@ export function ProviderConfigSheet({
     }
   };
 
+  const clearCustomModels = async (provider: ProviderPublicInfo) => {
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: [],
+        },
+      };
+    });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
+  };
+
+  const bulkAddFilteredRemote = async (
+    provider: ProviderPublicInfo,
+    filteredRemote: string[],
+  ) => {
+    const curModels = draftRef.current[provider.id]?.customModels ?? [];
+    if (!evaluateBulkAddRemoteModels(filteredRemote, curModels).allowed) return;
+    const nextMap = setDraftSynced((prev) => {
+      const cur = prev[provider.id] ?? { customModels: [] };
+      return {
+        ...prev,
+        [provider.id]: {
+          ...cur,
+          customModels: mergeBulkAddRemoteModels(cur.customModels, filteredRemote),
+        },
+      };
+    });
+    if (validateProvider(provider, nextMap, clearedRef.current)) {
+      await persistNow();
+    }
+  };
+
   const clearProviderOverride = async (provider: ProviderPublicInfo) => {
     setClearedSynced((prev) => ({ ...prev, [provider.id]: true }));
     setDraftSynced((prev) => {
@@ -364,10 +444,15 @@ export function ProviderConfigSheet({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void onImportLegacyOverrides()}
+                  disabled={importingLegacy}
+                  onClick={() => void handleImportLegacy()}
                   className="h-7 gap-1 px-2.5 text-xs"
                 >
-                  <UploadCloud className="h-3.5 w-3.5" />
+                  {importingLegacy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <UploadCloud className="h-3.5 w-3.5" />
+                  )}
                   导入到当前账号
                 </Button>
               </div>
@@ -406,6 +491,10 @@ export function ProviderConfigSheet({
                   ? filteredRemote
                   : filteredRemote.slice(0, REMOTE_DISPLAY_CAP);
               const hiddenRemoteCount = filteredRemote.length - visibleRemote.length;
+              const bulkState = evaluateBulkAddRemoteModels(
+                filteredRemote,
+                cfg.customModels,
+              );
 
               return (
                 <div
@@ -518,12 +607,23 @@ export function ProviderConfigSheet({
                       <div className="flex items-center gap-2">
                         <Label>模型列表</Label>
                         {cfg.customModels.length > 0 && (
-                          <Badge
-                            variant="info"
-                            className="font-mono text-[11px] tabular-nums"
-                          >
-                            已添加 {cfg.customModels.length}
-                          </Badge>
+                          <>
+                            <Badge
+                              variant="info"
+                              className="font-mono text-[11px] tabular-nums"
+                            >
+                              已添加 {cfg.customModels.length}
+                            </Badge>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void clearCustomModels(provider)}
+                              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                            >
+                              清空已选
+                            </Button>
+                          </>
                         )}
                         {remoteState && remoteState.models.length > 0 && (
                           <Badge
@@ -583,25 +683,55 @@ export function ProviderConfigSheet({
 
                     {allRemote.length > 0 && (
                       <div className="space-y-2 rounded-lg border border-border bg-card/70 p-2.5">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-medium text-muted-foreground">
                             服务端可用模型
                           </span>
-                          <div className="relative w-44">
-                            <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-                            <Input
-                              value={remoteFilters[provider.id] ?? ""}
-                              onChange={(e) =>
-                                setRemoteFilters((prev) => ({
-                                  ...prev,
-                                  [provider.id]: e.target.value,
-                                }))
+                          <div className="flex items-center gap-2">
+                            <div className="relative w-44">
+                              <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+                              <Input
+                                value={remoteFilters[provider.id] ?? ""}
+                                onChange={(e) =>
+                                  setRemoteFilters((prev) => ({
+                                    ...prev,
+                                    [provider.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="筛选服务端模型…"
+                                className="h-7 pl-6 text-[11px]"
+                              />
+                            </div>
+                            <span
+                              title={
+                                bulkState.allowed
+                                  ? `添加当前筛选的 ${bulkState.addable.length} 个模型`
+                                  : bulkState.disabledReason
                               }
-                              placeholder="筛选服务端模型…"
-                              className="h-7 pl-6 text-[11px]"
-                            />
+                              className="inline-flex shrink-0"
+                            >
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={!bulkState.allowed}
+                                onClick={() =>
+                                  void bulkAddFilteredRemote(provider, filteredRemote)
+                                }
+                                className="h-7 gap-1 px-2 text-[11px]"
+                              >
+                                <Plus className="h-3 w-3" />
+                                添加筛选结果
+                              </Button>
+                            </span>
                           </div>
                         </div>
+                        {filteredRemote.length > BULK_ADD_REMOTE_CAP && (
+                          <p className="text-[11px] text-muted-foreground">
+                            当前匹配 {filteredRemote.length} 个模型，请先输入关键词缩小至{" "}
+                            {BULK_ADD_REMOTE_CAP} 个以内再批量添加
+                          </p>
+                        )}
                         <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto overscroll-contain pr-1">
                           {visibleRemote.map((m) => {
                             const isAdded = cfg.customModels.includes(m);

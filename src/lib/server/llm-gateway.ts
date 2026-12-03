@@ -1,18 +1,19 @@
 import {
-  DEFAULT_TEMPERATURE,
   LLM_REQUEST_TIMEOUT_MS,
   MODEL_FETCH_TIMEOUT_MS,
   PROVIDER_REGISTRY,
 } from "@/lib/constants";
+import { sanitizeModelParams } from "@/lib/model-params";
 import { computeStage2InputHash, renderStage2Prompt } from "@/lib/prompt-engine";
 import { ParseModelOutputError, parseStage2Output } from "@/lib/server/json-parser";
 import {
   PROVIDER_IDS,
-  type ModelTarget,
+  type ModelCallParams,
   type ProviderId,
   type ProviderPublicInfo,
   type RenderedPrompt,
   type Stage2Inputs,
+  type Stage2RunSlot,
   type Stage2SingleModelRunResult,
   type TokenUsage,
 } from "@/types/studio";
@@ -225,12 +226,107 @@ export interface ChatCompletionResult {
   latencyMs: number;
 }
 
+function applyReasoningEffortPayload(
+  payload: Record<string, unknown>,
+  providerId: ProviderId,
+  reasoningEffort: NonNullable<ModelCallParams["reasoningEffort"]>,
+): void {
+  switch (providerId) {
+    case "openrouter":
+      payload.reasoning = { effort: reasoningEffort === "off" ? "none" : reasoningEffort };
+      return;
+    case "openai":
+    case "gemini":
+      payload.reasoning_effort = reasoningEffort === "off" ? "none" : reasoningEffort;
+      return;
+    case "deepseek":
+    case "doubao":
+      if (reasoningEffort === "off") {
+        payload.thinking = { type: "disabled" };
+      } else {
+        payload.thinking = { type: "enabled" };
+        payload.reasoning_effort = reasoningEffort;
+      }
+      return;
+    case "qwen":
+      if (reasoningEffort === "off") {
+        payload.enable_thinking = false;
+      } else {
+        payload.enable_thinking = true;
+        payload.reasoning_effort = reasoningEffort;
+      }
+      return;
+  }
+}
+
+/**
+ * Build an OpenAI-compatible /chat/completions request payload for the target provider,
+ * omitting unset optional parameters so upstream models use their own defaults.
+ */
+export function buildChatCompletionPayload(options: {
+  providerId: ProviderId;
+  modelId: string;
+  systemPrompt: string;
+  userPrompt: string;
+  params?: ModelCallParams;
+  includeResponseFormat: boolean;
+  maxTokensKey?: "max_tokens" | "max_completion_tokens";
+}): Record<string, unknown> {
+  const {
+    providerId,
+    modelId,
+    systemPrompt,
+    userPrompt,
+    params,
+    includeResponseFormat,
+    maxTokensKey,
+  } = options;
+  const clean = sanitizeModelParams(params);
+
+  const payload: Record<string, unknown> = {
+    model: modelId,
+    messages: [
+      ...(systemPrompt.trim() ? [{ role: "system", content: systemPrompt }] : []),
+      { role: "user", content: userPrompt },
+    ],
+  };
+
+  if (includeResponseFormat) {
+    payload.response_format = { type: "json_object" };
+  }
+  if (clean.temperature !== undefined) {
+    payload.temperature = clean.temperature;
+  }
+  if (clean.topP !== undefined) {
+    payload.top_p = clean.topP;
+  }
+  if (clean.maxTokens !== undefined) {
+    const resolvedMaxTokensKey =
+      maxTokensKey ?? (providerId === "openai" ? "max_completion_tokens" : "max_tokens");
+    payload[resolvedMaxTokensKey] = clean.maxTokens;
+  }
+  if (clean.presencePenalty !== undefined) {
+    payload.presence_penalty = clean.presencePenalty;
+  }
+  if (clean.frequencyPenalty !== undefined) {
+    payload.frequency_penalty = clean.frequencyPenalty;
+  }
+  if (clean.seed !== undefined) {
+    payload.seed = clean.seed;
+  }
+  if (clean.reasoningEffort !== undefined) {
+    applyReasoningEffortPayload(payload, providerId, clean.reasoningEffort);
+  }
+
+  return payload;
+}
+
 export async function callChatCompletion(options: {
   providerId: ProviderId;
   modelId: string;
   systemPrompt: string;
   userPrompt: string;
-  temperature?: number;
+  params?: ModelCallParams;
   credentials: ResolvedCredentials;
   fetchImpl?: typeof fetch;
 }): Promise<ChatCompletionResult> {
@@ -239,11 +335,12 @@ export async function callChatCompletion(options: {
     modelId,
     systemPrompt,
     userPrompt,
-    temperature = DEFAULT_TEMPERATURE,
+    params,
     credentials,
     fetchImpl = fetch,
   } = options;
 
+  const sanitizedParams = sanitizeModelParams(params);
   const endpoint = `${credentials.baseUrl}/chat/completions`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -255,21 +352,22 @@ export async function callChatCompletion(options: {
     headers["X-Title"] = "Car-Rec-Prompt-Studio";
   }
 
-  const sendRequest = async (includeResponseFormat: boolean) => {
+  const sendRequest = async (
+    includeResponseFormat: boolean,
+    maxTokensKey: "max_tokens" | "max_completion_tokens",
+  ) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), LLM_REQUEST_TIMEOUT_MS);
 
-    const payload: Record<string, unknown> = {
-      model: modelId,
-      temperature,
-      messages: [
-        ...(systemPrompt.trim() ? [{ role: "system", content: systemPrompt }] : []),
-        { role: "user", content: userPrompt },
-      ],
-    };
-    if (includeResponseFormat) {
-      payload.response_format = { type: "json_object" };
-    }
+    const payload = buildChatCompletionPayload({
+      providerId,
+      modelId,
+      systemPrompt,
+      userPrompt,
+      params: sanitizedParams,
+      includeResponseFormat,
+      maxTokensKey,
+    });
 
     try {
       const response = await fetchImpl(endpoint, {
@@ -299,14 +397,33 @@ export async function callChatCompletion(options: {
   };
 
   const startedAt = Date.now();
-  let attempt = await sendRequest(true);
+  let includeResponseFormat = true;
+  let maxTokensKey: "max_tokens" | "max_completion_tokens" =
+    providerId === "openai" ? "max_completion_tokens" : "max_tokens";
+  let maxTokensKeySwapped = false;
 
-  // Retry once without response_format if upstream rejects json_object parameter
-  if (
-    attempt.response.status === 400 &&
-    /response_format|json_object/i.test(attempt.text)
-  ) {
-    attempt = await sendRequest(false);
+  let attempt = await sendRequest(includeResponseFormat, maxTokensKey);
+
+  // Compatibility fallback loop (at most 2 retries / 3 total attempts):
+  // strips unsupported response_format or swaps max_completion_tokens <-> max_tokens at most once.
+  for (let retries = 0; retries < 2 && attempt.response.status === 400; retries += 1) {
+    if (includeResponseFormat && /response_format|json_object/i.test(attempt.text)) {
+      includeResponseFormat = false;
+      attempt = await sendRequest(includeResponseFormat, maxTokensKey);
+      continue;
+    }
+    if (
+      sanitizedParams.maxTokens !== undefined &&
+      !maxTokensKeySwapped &&
+      /max_completion_tokens|\bmax_tokens\b/i.test(attempt.text)
+    ) {
+      maxTokensKey =
+        maxTokensKey === "max_completion_tokens" ? "max_tokens" : "max_completion_tokens";
+      maxTokensKeySwapped = true;
+      attempt = await sendRequest(includeResponseFormat, maxTokensKey);
+      continue;
+    }
+    break;
   }
 
   const latencyMs = Date.now() - startedAt;
@@ -470,8 +587,7 @@ export async function fetchProviderModels(options: {
 
 export async function runStage2Batch(options: {
   inputs: Stage2Inputs;
-  targets: ModelTarget[];
-  temperature?: number;
+  slots: Stage2RunSlot[];
   userCredentials?: Record<string, UserProviderCredentialInput | undefined>;
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
@@ -482,8 +598,7 @@ export async function runStage2Batch(options: {
 }> {
   const {
     inputs,
-    targets,
-    temperature = DEFAULT_TEMPERATURE,
+    slots,
     userCredentials,
     env = process.env,
     fetchImpl = fetch,
@@ -493,28 +608,31 @@ export async function runStage2Batch(options: {
   const inputHash = computeStage2InputHash(inputs);
 
   const runs = await Promise.all(
-    targets.map(async (target): Promise<Stage2SingleModelRunResult> => {
+    slots.map(async (slot): Promise<Stage2SingleModelRunResult> => {
       const startedAt = Date.now();
+      const sanitizedParams = sanitizeModelParams(slot.params);
       try {
         const credentials = resolveProviderCredentials({
-          providerId: target.providerId,
+          providerId: slot.providerId,
           userCredentials,
           env,
         });
         const completion = await callChatCompletion({
-          providerId: target.providerId,
-          modelId: target.modelId,
+          providerId: slot.providerId,
+          modelId: slot.modelId,
           systemPrompt: renderedPrompt.system,
           userPrompt: renderedPrompt.user,
-          temperature,
+          params: sanitizedParams,
           credentials,
           fetchImpl,
         });
         const parsed = parseStage2Output(completion.content, completion.reasoningContent);
         return {
           ok: true,
-          providerId: target.providerId,
-          modelId: target.modelId,
+          slotId: slot.slotId,
+          providerId: slot.providerId,
+          modelId: slot.modelId,
+          params: sanitizedParams,
           result: parsed,
           rawResponse: completion.rawResponse,
           latencyMs: completion.latencyMs,
@@ -525,8 +643,10 @@ export async function runStage2Batch(options: {
         if (err instanceof GatewayError) {
           return {
             ok: false,
-            providerId: target.providerId,
-            modelId: target.modelId,
+            slotId: slot.slotId,
+            providerId: slot.providerId,
+            modelId: slot.modelId,
+            params: sanitizedParams,
             errorCode: err.code,
             message: err.message,
             detail: err.detail,
@@ -536,8 +656,10 @@ export async function runStage2Batch(options: {
         if (err instanceof ParseModelOutputError) {
           return {
             ok: false,
-            providerId: target.providerId,
-            modelId: target.modelId,
+            slotId: slot.slotId,
+            providerId: slot.providerId,
+            modelId: slot.modelId,
+            params: sanitizedParams,
             errorCode: err.code,
             message: err.message,
             rawContent: err.rawContent,
@@ -546,8 +668,10 @@ export async function runStage2Batch(options: {
         }
         return {
           ok: false,
-          providerId: target.providerId,
-          modelId: target.modelId,
+          slotId: slot.slotId,
+          providerId: slot.providerId,
+          modelId: slot.modelId,
+          params: sanitizedParams,
           errorCode: "INTERNAL_ERROR",
           message: err instanceof Error ? err.message : "未知错误",
           latencyMs,

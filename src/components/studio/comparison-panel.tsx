@@ -49,6 +49,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { UserRole } from "@/modules/identity-session/domain/models";
+import { formatModelParamsSummary } from "@/lib/model-params";
 import { cn } from "@/lib/utils";
 import type { ComparisonGroup, ExperimentRun } from "@/types/studio";
 
@@ -319,10 +320,10 @@ export function ComparisonPanel({
                           <div className="font-semibold text-foreground">
                             {run.providerId}:{run.modelId}
                           </div>
-                          <div className="flex items-center gap-2 text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
                             <span>{run.latencyMs} ms</span>
                             <span>·</span>
-                            <span>T={run.temperature.toFixed(1)}</span>
+                            <span>{formatModelParamsSummary(run.params)}</span>
                           </div>
                           <TokenUsageDisplay usage={run.usage} />
                         </TableCell>
@@ -429,7 +430,7 @@ export function ComparisonPanel({
                                 <AlertDialogContent>
                                   <AlertDialogHeader>
                                     <AlertDialogTitle>
-                                      删除 {run.providerId}:{run.modelId} 对比记录？
+                                      删除 {run.providerId}:{run.modelId}（{formatModelParamsSummary(run.params)}）对比记录？
                                     </AlertDialogTitle>
                                     <AlertDialogDescription>
                                       删除后不可恢复；若这是该对比组的最后一条记录，对比组也会一并移除。
@@ -471,12 +472,15 @@ export function ComparisonPanel({
                             {run.latencyMs} ms
                           </span>
                         </div>
+                        <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatModelParamsSummary(run.params)}
+                        </div>
                         <TokenUsageDisplay usage={run.usage} compact />
                       </div>
 
                       <CarCardPreview
                         compact
-                        modelLabel={`${run.providerId}:${run.modelId}`}
+                        modelLabel={`${run.providerId}:${run.modelId} · ${formatModelParamsSummary(run.params)}`}
                         scene={activeGroup.stage1Output.recommended_scene}
                         domain={activeGroup.stage1Output.recommended_domain}
                         output={run.stage2Output}
@@ -519,7 +523,7 @@ export function ComparisonPanel({
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>
-                                删除 {run.providerId}:{run.modelId} 对比记录？
+                                删除 {run.providerId}:{run.modelId}（{formatModelParamsSummary(run.params)}）对比记录？
                               </AlertDialogTitle>
                               <AlertDialogDescription>
                                 删除后不可恢复。
@@ -550,7 +554,7 @@ export function ComparisonPanel({
         <RawResponseDialog
           open={Boolean(snapshotRun)}
           onOpenChange={(open) => !open && setSnapshotRun(null)}
-          title={`${snapshotRun.providerId}:${snapshotRun.modelId} 运行快照`}
+          title={`${snapshotRun.providerId}:${snapshotRun.modelId} · ${formatModelParamsSummary(snapshotRun.params)} · 运行快照`}
           rawResponse={snapshotRun.rawResponse}
           renderedPrompt={snapshotRun.renderedPrompt}
         />
