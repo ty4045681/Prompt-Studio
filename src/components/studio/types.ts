@@ -101,6 +101,23 @@ export function getProviderModels(
   return dedupeTrimmedModels(overrides[provider.id]?.customModels ?? []);
 }
 
+export function listAvailableWhitelistTargets(
+  providers: ProviderPublicInfo[],
+  overrides: ProviderUserOverridesMap,
+): ModelTarget[] {
+  const ordered = [
+    ...providers.filter((p) => isProviderReady(p, overrides)),
+    ...providers.filter((p) => !isProviderReady(p, overrides)),
+  ];
+  const targets: ModelTarget[] = [];
+  for (const p of ordered) {
+    for (const modelId of getProviderModels(p, overrides)) {
+      targets.push({ providerId: p.id, modelId });
+    }
+  }
+  return targets;
+}
+
 export function evaluateBulkAddRemoteModels(
   filteredRemote: string[],
   currentCustomModels: string[],

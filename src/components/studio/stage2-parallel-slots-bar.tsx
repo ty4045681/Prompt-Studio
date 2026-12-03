@@ -125,50 +125,74 @@ export function Stage2ParallelSlotsBar({
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={disabled || atMax}
-                  onClick={() => handleDuplicate(slot.slotId)}
+                <span
                   title={
                     atMax
                       ? `最多 ${STAGE2_MAX_PARALLEL_MODELS} 个并行槽位`
-                      : "复制槽位"
+                      : disabled
+                        ? "运行中，暂不可复制槽位"
+                        : "复制槽位"
                   }
-                  aria-label={`复制槽位 #${idx + 1}`}
-                  className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                  className="inline-flex"
                 >
-                  <Copy className="h-3.5 w-3.5" />
-                </Button>
-
-                {slots.length >= 2 && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    disabled={disabled}
-                    onClick={() => handleSyncAll(slot.params)}
-                    title="同步参数到全部槽位"
-                    aria-label={`将槽位 #${idx + 1} 参数同步到全部槽位`}
+                    disabled={disabled || atMax}
+                    onClick={() => handleDuplicate(slot.slotId)}
+                    aria-label={`复制槽位 #${idx + 1}`}
                     className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
                   >
-                    <CopyCheck className="h-3.5 w-3.5" />
+                    <Copy className="h-3.5 w-3.5" />
                   </Button>
+                </span>
+
+                {slots.length >= 2 && (
+                  <span
+                    title={
+                      disabled
+                        ? "运行中，暂不可同步参数"
+                        : "同步参数到全部槽位"
+                    }
+                    className="inline-flex"
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() => handleSyncAll(slot.params)}
+                      aria-label={`将槽位 #${idx + 1} 参数同步到全部槽位`}
+                      className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                    >
+                      <CopyCheck className="h-3.5 w-3.5" />
+                    </Button>
+                  </span>
                 )}
 
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={disabled || onlyOne}
-                  onClick={() => handleRemove(slot.slotId)}
-                  title={onlyOne ? "至少保留 1 个槽位" : "移除槽位"}
-                  aria-label={`移除槽位 #${idx + 1}`}
-                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                <span
+                  title={
+                    onlyOne
+                      ? "至少保留 1 个槽位"
+                      : disabled
+                        ? "运行中，暂不可移除槽位"
+                        : "移除槽位"
+                  }
+                  className="inline-flex"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={disabled || onlyOne}
+                    onClick={() => handleRemove(slot.slotId)}
+                    aria-label={`移除槽位 #${idx + 1}`}
+                    className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </span>
               </div>
             </div>
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateBulkAddRemoteModels,
   getProviderModels,
+  listAvailableWhitelistTargets,
   mergeBulkAddRemoteModels,
 } from "@/components/studio/types";
 import type { ProviderPublicInfo } from "@/types/studio";
@@ -72,5 +73,35 @@ describe("strict model whitelist and drawer bulk-add helpers (Review Focus #4)",
     const customCapOver = evaluateBulkAddRemoteModels(["a", "b", "c"], [], 2);
     expect(customCapOver.allowed).toBe(false);
     expect(mergeBulkAddRemoteModels(["x"], ["a", "b", "c"], 2)).toEqual(["x"]);
+  });
+
+  it("flattens whitelist targets prioritizing ready providers before unready ones", () => {
+    const openaiUnready: ProviderPublicInfo = {
+      id: "openai",
+      name: "OpenAI",
+      hasDefaultKey: false,
+      defaultBaseUrl: "https://api.openai.com/v1",
+    };
+    const deepseekReady: ProviderPublicInfo = {
+      id: "deepseek",
+      name: "DeepSeek",
+      hasDefaultKey: true,
+      defaultBaseUrl: "https://api.deepseek.com/v1",
+    };
+
+    expect(
+      listAvailableWhitelistTargets([openaiUnready, deepseekReady], {}),
+    ).toEqual([]);
+
+    expect(
+      listAvailableWhitelistTargets([openaiUnready, deepseekReady], {
+        openai: { customModels: ["gpt-4.1", "gpt-4.1-mini"] },
+        deepseek: { customModels: ["deepseek-chat"] },
+      }),
+    ).toEqual([
+      { providerId: "deepseek", modelId: "deepseek-chat" },
+      { providerId: "openai", modelId: "gpt-4.1" },
+      { providerId: "openai", modelId: "gpt-4.1-mini" },
+    ]);
   });
 });

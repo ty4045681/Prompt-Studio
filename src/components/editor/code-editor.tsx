@@ -1228,6 +1228,9 @@ function EditorSurface({
           (isFullscreen || fillInline) &&
             effectiveViewMode !== "split" &&
             "flex flex-col",
+          isFullscreen &&
+            effectiveViewMode === "split" &&
+            "md:grid-rows-[minmax(0,1fr)]",
           fillInline &&
             effectiveViewMode === "split" &&
             "lg:grid-rows-[minmax(0,1fr)]",

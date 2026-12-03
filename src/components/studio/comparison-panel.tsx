@@ -430,7 +430,7 @@ export function ComparisonPanel({
                                 <AlertDialogContent>
                                   <AlertDialogHeader>
                                     <AlertDialogTitle>
-                                      删除 {run.providerId}:{run.modelId} 对比记录？
+                                      删除 {run.providerId}:{run.modelId}（{formatModelParamsSummary(run.params)}）对比记录？
                                     </AlertDialogTitle>
                                     <AlertDialogDescription>
                                       删除后不可恢复；若这是该对比组的最后一条记录，对比组也会一并移除。
@@ -480,7 +480,7 @@ export function ComparisonPanel({
 
                       <CarCardPreview
                         compact
-                        modelLabel={`${run.providerId}:${run.modelId}`}
+                        modelLabel={`${run.providerId}:${run.modelId} · ${formatModelParamsSummary(run.params)}`}
                         scene={activeGroup.stage1Output.recommended_scene}
                         domain={activeGroup.stage1Output.recommended_domain}
                         output={run.stage2Output}
@@ -523,7 +523,7 @@ export function ComparisonPanel({
                           <AlertDialogContent>
                             <AlertDialogHeader>
                               <AlertDialogTitle>
-                                删除 {run.providerId}:{run.modelId} 对比记录？
+                                删除 {run.providerId}:{run.modelId}（{formatModelParamsSummary(run.params)}）对比记录？
                               </AlertDialogTitle>
                               <AlertDialogDescription>
                                 删除后不可恢复。
@@ -554,7 +554,7 @@ export function ComparisonPanel({
         <RawResponseDialog
           open={Boolean(snapshotRun)}
           onOpenChange={(open) => !open && setSnapshotRun(null)}
-          title={`${snapshotRun.providerId}:${snapshotRun.modelId} 运行快照`}
+          title={`${snapshotRun.providerId}:${snapshotRun.modelId} · ${formatModelParamsSummary(snapshotRun.params)} · 运行快照`}
           rawResponse={snapshotRun.rawResponse}
           renderedPrompt={snapshotRun.renderedPrompt}
         />

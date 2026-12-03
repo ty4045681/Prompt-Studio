@@ -696,12 +696,14 @@ describe("llm-gateway credentials and calls", () => {
     });
 
     expect(batch.runs).toHaveLength(2);
+    expect(batch.runs[0].ok).toBe(true);
     expect(batch.runs[0].slotId).toBe("slot_low_temp");
     expect(batch.runs[0].params).toEqual({ temperature: 0.2 });
     if (batch.runs[0].ok) {
       expect(batch.runs[0].result.card_title).toBe("T=0.2");
     }
 
+    expect(batch.runs[1].ok).toBe(true);
     expect(batch.runs[1].slotId).toBe("slot_high_reasoning");
     expect(batch.runs[1].params).toEqual({ temperature: 0.8, reasoningEffort: "high" });
     if (batch.runs[1].ok) {
@@ -880,6 +882,28 @@ describe("llm-gateway credentials and calls", () => {
       })),
     });
     expect(s2TooMany.success).toBe(false);
+
+    const s2DuplicateSlotId = Stage2RunRequestSchema.safeParse({
+      inputs: {
+        stage1Result: {
+          thinking_process: "t",
+          recommended_scene: "scene",
+          recommended_domain: "domain",
+        },
+        systemPrompt: "s",
+        userPrompt: "u",
+        skillName: null,
+        skillContent: "",
+        fenceData: "{}",
+        dataSnapshot: "{}",
+        outputSchema: "{}",
+      },
+      slots: [
+        { slotId: "slot_dup", providerId: "openrouter", modelId: "m1", params: {} },
+        { slotId: "slot_dup", providerId: "openrouter", modelId: "m2", params: { temperature: 0.5 } },
+      ],
+    });
+    expect(s2DuplicateSlotId.success).toBe(false);
   });
 
   it("lists openrouter as the first public provider without hardcoded presetModels", () => {

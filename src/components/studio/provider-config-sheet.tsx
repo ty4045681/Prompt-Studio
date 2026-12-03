@@ -34,6 +34,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { buildProviderSavePayload } from "@/lib/collab-ui-helpers";
+import { BULK_ADD_REMOTE_CAP } from "@/lib/constants";
 import type { ProviderSecretUpdateInput } from "@/modules/workspace-sync/domain/models";
 import { cn } from "@/lib/utils";
 import type {
@@ -659,26 +660,36 @@ export function ProviderConfigSheet({
                                 className="h-7 pl-6 text-[11px]"
                               />
                             </div>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={!bulkState.allowed}
+                            <span
                               title={
                                 bulkState.allowed
                                   ? `添加当前筛选的 ${bulkState.addable.length} 个模型`
                                   : bulkState.disabledReason
                               }
-                              onClick={() =>
-                                void bulkAddFilteredRemote(provider, filteredRemote)
-                              }
-                              className="h-7 shrink-0 gap-1 px-2 text-[11px]"
+                              className="inline-flex shrink-0"
                             >
-                              <Plus className="h-3 w-3" />
-                              添加筛选结果
-                            </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={!bulkState.allowed}
+                                onClick={() =>
+                                  void bulkAddFilteredRemote(provider, filteredRemote)
+                                }
+                                className="h-7 gap-1 px-2 text-[11px]"
+                              >
+                                <Plus className="h-3 w-3" />
+                                添加筛选结果
+                              </Button>
+                            </span>
                           </div>
                         </div>
+                        {filteredRemote.length > BULK_ADD_REMOTE_CAP && (
+                          <p className="text-[11px] text-muted-foreground">
+                            当前匹配 {filteredRemote.length} 个模型，请先输入关键词缩小至{" "}
+                            {BULK_ADD_REMOTE_CAP} 个以内再批量添加
+                          </p>
+                        )}
                         <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto overscroll-contain pr-1">
                           {visibleRemote.map((m) => {
                             const isAdded = cfg.customModels.includes(m);

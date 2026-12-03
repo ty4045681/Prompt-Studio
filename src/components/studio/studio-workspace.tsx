@@ -28,8 +28,8 @@ import { Stage2Panel } from "@/components/studio/stage2-panel";
 import { TopBar } from "@/components/studio/top-bar";
 import {
   OVERRIDES_STORAGE_KEY,
-  getProviderModels,
   isProviderReady,
+  listAvailableWhitelistTargets,
   loadProviderOverrides,
   type RemoteModelsMap,
   type Stage1RunView,
@@ -138,23 +138,6 @@ function overridesFromServerProviders(
 
 function buildSkillsMapFromBranchView(view: EffectiveBranchView): Record<string, string> {
   return { ...(view.snapshot.skills ?? {}) };
-}
-
-function listAvailableWhitelistTargets(
-  providers: ProviderPublicInfo[],
-  overrides: ProviderUserOverridesMap,
-): ModelTarget[] {
-  const ordered = [
-    ...providers.filter((p) => isProviderReady(p, overrides)),
-    ...providers.filter((p) => !isProviderReady(p, overrides)),
-  ];
-  const targets: ModelTarget[] = [];
-  for (const p of ordered) {
-    for (const modelId of getProviderModels(p, overrides)) {
-      targets.push({ providerId: p.id, modelId });
-    }
-  }
-  return targets;
 }
 
 export function StudioWorkspace() {

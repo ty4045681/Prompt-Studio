@@ -28,10 +28,9 @@ import { RawResponseDialog } from "@/components/studio/raw-response-dialog";
 import { Stage2ParallelSlotsBar } from "@/components/studio/stage2-parallel-slots-bar";
 import { TokenUsageDisplay } from "@/components/studio/token-usage-badge";
 import {
-  getProviderModels,
   getReminderBadgeStyle,
   getUrgencyBadgeStyle,
-  isProviderReady,
+  listAvailableWhitelistTargets,
   type Stage2RunItemView,
   type Stage2RunSuccessView,
 } from "@/components/studio/types";
@@ -199,19 +198,10 @@ export function Stage2Panel({
     [previewOpen, inputs],
   );
 
-  const availableTargets = React.useMemo<ModelTarget[]>(() => {
-    const ordered = [
-      ...providers.filter((p) => isProviderReady(p, overrides)),
-      ...providers.filter((p) => !isProviderReady(p, overrides)),
-    ];
-    const targets: ModelTarget[] = [];
-    for (const p of ordered) {
-      for (const modelId of getProviderModels(p, overrides)) {
-        targets.push({ providerId: p.id, modelId });
-      }
-    }
-    return targets;
-  }, [providers, overrides]);
+  const availableTargets = React.useMemo<ModelTarget[]>(
+    () => listAvailableWhitelistTargets(providers, overrides),
+    [providers, overrides],
+  );
 
   const firstAvailableTarget = availableTargets[0] ?? null;
 
@@ -346,28 +336,34 @@ export function Stage2Panel({
               >
                 并行槽位 {parallelSlots.length}/{STAGE2_MAX_PARALLEL_MODELS}
               </Badge>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={
-                  running ||
-                  parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS ||
-                  !firstAvailableTarget
-                }
-                onClick={handleAddSlot}
+              <span
                 title={
                   !firstAvailableTarget
                     ? "暂无已选模型，请在右上角「模型与 Key」勾选或添加模型"
                     : parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS
                       ? `最多支持 ${STAGE2_MAX_PARALLEL_MODELS} 个并行槽位`
-                      : "添加并行槽位"
+                      : running
+                        ? "运行中，暂不可添加槽位"
+                        : "添加并行槽位"
                 }
-                className="h-9 gap-1 px-2.5 text-xs"
+                className="inline-flex"
               >
-                <Plus className="h-3.5 w-3.5" />
-                添加槽位
-              </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    running ||
+                    parallelSlots.length >= STAGE2_MAX_PARALLEL_MODELS ||
+                    !firstAvailableTarget
+                  }
+                  onClick={handleAddSlot}
+                  className="h-9 gap-1 px-2.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加槽位
+                </Button>
+              </span>
             </>
           ) : (
             <>
@@ -934,7 +930,7 @@ export function Stage2Panel({
                         variant="outline"
                         onClick={() =>
                           setRawModal({
-                            title: `${errItem.providerId}:${errItem.modelId} 原始输出`,
+                            title: `${errItem.providerId}:${errItem.modelId} · ${formatModelParamsSummary(errItem.params)} · 原始输出`,
                             rawResponse: errItem.rawContent ?? "",
                             rendered: lastRenderedPrompt,
                           })
@@ -1083,7 +1079,7 @@ export function Stage2Panel({
                             onClick={(e) => {
                               e.stopPropagation();
                               setRawModal({
-                                title: `${run.providerId}:${run.modelId} 原始输出`,
+                                title: `${run.providerId}:${run.modelId} · ${formatModelParamsSummary(run.params)} · 原始输出`,
                                 rawResponse: run.rawResponse,
                                 rendered: lastRenderedPrompt,
                               });
@@ -1102,7 +1098,7 @@ export function Stage2Panel({
 
               {activePreviewRun && (
                 <CarCardPreview
-                  modelLabel={`${activePreviewRun.providerId}:${activePreviewRun.modelId}`}
+                  modelLabel={`${activePreviewRun.providerId}:${activePreviewRun.modelId} · ${formatModelParamsSummary(activePreviewRun.params)}`}
                   scene={inputs.stage1Result.recommended_scene}
                   domain={inputs.stage1Result.recommended_domain}
                   output={activePreviewRun.result}

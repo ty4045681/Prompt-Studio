@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { STAGE2_MAX_PARALLEL_MODELS } from "@/lib/constants";
 import {
   ModelCallParamsSchema,
   REASONING_EFFORT_VALUES,
@@ -345,7 +346,14 @@ export const Stage2RunRequestSchema = z.object({
   slots: z
     .array(Stage2RunSlotSchema)
     .min(1, "请至少配置 1 个运行槽位")
-    .max(4, "单次最多并行对比 4 个槽位"),
+    .max(
+      STAGE2_MAX_PARALLEL_MODELS,
+      `单次最多并行对比 ${STAGE2_MAX_PARALLEL_MODELS} 个槽位`,
+    )
+    .refine(
+      (slots) => new Set(slots.map((slot) => slot.slotId)).size === slots.length,
+      { message: "并行槽位 slotId 不能重复" },
+    ),
   userCredentials: UserCredentialsMapSchema,
 });
 
